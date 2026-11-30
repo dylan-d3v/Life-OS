@@ -3,8 +3,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/notifications/android_system_bridge.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/sync/realtime_sync_service.dart';
+import '../../ai/presentation/kev_command_bar_controller.dart';
+import '../../ai/presentation/kev_command_bar_dialog.dart';
 import 'desktop_scaffold.dart';
 import 'mobile_scaffold.dart';
 
@@ -25,6 +28,8 @@ class AdaptiveScaffold extends ConsumerStatefulWidget {
 class _AdaptiveScaffoldState extends ConsumerState<AdaptiveScaffold>
     with WidgetsBindingObserver {
   StreamSubscription<TriggeredNotification>? _notificationSub;
+  StreamSubscription<String>? _externalKevPromptSub;
+  StreamSubscription<void>? _openKevVoiceSub;
 
   @override
   void initState() {
@@ -35,6 +40,23 @@ class _AdaptiveScaffoldState extends ConsumerState<AdaptiveScaffold>
       final notifService = ref.read(notificationServiceProvider);
       _notificationSub =
           notifService.onNotificationStream.listen(_showInAppNotificationBanner);
+
+      // Escuchar órdenes enviadas a Kev desde la Notificación Permanente o Botón Flotante de Android
+      _externalKevPromptSub =
+          AndroidSystemBridge.instance.onExternalKevPrompt.listen((prompt) {
+        if (!mounted) return;
+        ref.read(kevCommandBarProvider.notifier).executePrompt(prompt);
+      });
+
+      // Escuchar solicitud de apertura directa del micrófono de Kev desde la notificación
+      _openKevVoiceSub =
+          AndroidSystemBridge.instance.onOpenKevVoiceModal.listen((_) {
+        if (!mounted) return;
+        showKevCommandBar(context, autoStartVoice: true);
+      });
+
+      AndroidSystemBridge.instance.requestSystemPermissions().ignore();
+      AndroidSystemBridge.instance.consumePendingExternalActions().ignore();
     });
   }
 
@@ -95,6 +117,8 @@ class _AdaptiveScaffoldState extends ConsumerState<AdaptiveScaffold>
   @override
   void dispose() {
     _notificationSub?.cancel();
+    _externalKevPromptSub?.cancel();
+    _openKevVoiceSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -102,6 +126,9 @@ class _AdaptiveScaffoldState extends ConsumerState<AdaptiveScaffold>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     ref.read(realtimeSyncServiceProvider).handleLifecycleState(state);
+    if (state == AppLifecycleState.resumed) {
+      AndroidSystemBridge.instance.consumePendingExternalActions().ignore();
+    }
   }
 
   @override

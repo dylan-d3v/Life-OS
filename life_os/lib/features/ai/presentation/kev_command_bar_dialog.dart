@@ -1,22 +1,32 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../../core/notifications/android_system_bridge.dart';
 import '../data/kev_action_dispatcher.dart';
 import 'ai_providers.dart';
 import 'kev_command_bar_controller.dart';
 
-/// Abre la barra de comandos modal de Kev en el escritorio.
-Future<void> showKevCommandBar(BuildContext context) {
+/// Abre la barra de comandos modal de Kev en el escritorio o móvil.
+Future<void> showKevCommandBar(
+  BuildContext context, {
+  bool autoStartVoice = false,
+}) {
   return showDialog(
     context: context,
     barrierColor: Colors.black.withAlpha(160),
-    builder: (_) => const KevCommandBarDialog(),
+    builder: (_) => KevCommandBarDialog(autoStartVoice: autoStartVoice),
   );
 }
 
 /// Diálogo modal flotante de la barra de comandos del Asistente Kev.
 class KevCommandBarDialog extends ConsumerStatefulWidget {
-  const KevCommandBarDialog({super.key});
+  final bool autoStartVoice;
+
+  const KevCommandBarDialog({
+    super.key,
+    this.autoStartVoice = false,
+  });
 
   @override
   ConsumerState<KevCommandBarDialog> createState() =>
@@ -27,22 +37,86 @@ class _KevCommandBarDialogState extends ConsumerState<KevCommandBarDialog> {
   late final TextEditingController _controller;
   late final FocusNode _focusNode;
   bool _manualShowSuggestions = false;
+  bool _isVoiceRecording = false;
+  StreamSubscription<VoiceTranscriptionEvent>? _voiceTextSub;
+  StreamSubscription<bool>? _voiceStateSub;
 
   @override
   void initState() {
     super.initState();
     _controller = TextEditingController();
     _focusNode = FocusNode();
+
+    _voiceTextSub = AndroidSystemBridge.instance.onVoiceTextUpdated.listen((ev) {
+      if (!mounted) return;
+      _controller.text = ev.text;
+      _controller.selection = TextSelection.fromPosition(
+        TextPosition(offset: _controller.text.length),
+      );
+    });
+
+    _voiceStateSub =
+        AndroidSystemBridge.instance.onVoiceRecordingStateChanged.listen((rec) {
+      if (!mounted) return;
+      if (_isVoiceRecording != rec) {
+        setState(() => _isVoiceRecording = rec);
+      }
+    });
+
+    if (widget.autoStartVoice) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _toggleVoiceRecording();
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    if (_isVoiceRecording) {
+      AndroidSystemBridge.instance.stopInAppVoice().ignore();
+    }
+    _voiceTextSub?.cancel();
+    _voiceStateSub?.cancel();
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
-  void _handleSubmit() {
+  Future<void> _toggleVoiceRecording() async {
+    if (_isVoiceRecording) {
+      // Clic en el mismo botón (⏹️): detiene la grabación y conserva el texto transcrito
+      setState(() => _isVoiceRecording = false);
+      final finalText = await AndroidSystemBridge.instance.stopInAppVoice();
+      if (mounted && finalText.isNotEmpty) {
+        _controller.text = finalText;
+        _controller.selection = TextSelection.fromPosition(
+          TextPosition(offset: _controller.text.length),
+        );
+      }
+    } else {
+      // Clic en el botón (🎙️): comienza a grabar y va generando el texto en vivo
+      setState(() => _isVoiceRecording = true);
+      await AndroidSystemBridge.instance.startInAppVoice(
+        initialText: _controller.text,
+      );
+    }
+  }
+
+  Future<void> _handleSubmit() async {
+    // Si el usuario pulsa la flecha (➤) mientras está grabando voz, detenemos la grabación
+    // automáticamente y enviamos el texto generado de inmediato (estilo Chat LLM).
+    if (_isVoiceRecording) {
+      setState(() => _isVoiceRecording = false);
+      final latestVoiceText =
+          await AndroidSystemBridge.instance.stopInAppVoice();
+      if (latestVoiceText.trim().isNotEmpty &&
+          _controller.text.trim().isEmpty) {
+        _controller.text = latestVoiceText;
+      }
+    }
+
     final text = _controller.text;
     if (text.trim().isEmpty) return;
 
@@ -334,14 +408,34 @@ class _KevCommandBarDialogState extends ConsumerState<KevCommandBarDialog> {
                     ),
                   ),
                 )
-              : IconButton(
-                  key: const Key('kev_submit_button'),
-                  tooltip: 'Enviar orden',
-                  icon: const Icon(
-                    Icons.arrow_upward_rounded,
-                    color: Color(0xFF818CF8),
-                  ),
-                  onPressed: _handleSubmit,
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      key: const Key('kev_mic_toggle_button'),
+                      tooltip: _isVoiceRecording
+                          ? 'Detener grabación de voz'
+                          : 'Grabar orden por voz',
+                      icon: Icon(
+                        _isVoiceRecording
+                            ? Icons.stop_circle_rounded
+                            : Icons.mic_none_rounded,
+                        color: _isVoiceRecording
+                            ? const Color(0xFFEF4444)
+                            : const Color(0xFF38BDF8),
+                      ),
+                      onPressed: _toggleVoiceRecording,
+                    ),
+                    IconButton(
+                      key: const Key('kev_submit_button'),
+                      tooltip: 'Enviar orden ahora',
+                      icon: const Icon(
+                        Icons.arrow_upward_rounded,
+                        color: Color(0xFF818CF8),
+                      ),
+                      onPressed: _handleSubmit,
+                    ),
+                  ],
                 ),
         ),
         onSubmitted: (_) => _handleSubmit(),

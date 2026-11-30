@@ -276,6 +276,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Sugerencias de órdenes:'), findsOneWidget);
+    // Verificar que el botón de micrófono de dictado continuo y el botón de flecha de envío están presentes
+    expect(find.byKey(const Key('kev_mic_toggle_button')), findsOneWidget);
+    expect(find.byKey(const Key('kev_submit_button')), findsOneWidget);
   });
 }
 

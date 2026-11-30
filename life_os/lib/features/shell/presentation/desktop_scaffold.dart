@@ -5,12 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'navigation_provider.dart';
 import 'widgets/sidebar.dart';
 import '../../ai/presentation/kev_command_bar_dialog.dart';
+import '../../ai/presentation/kev_desktop_floating_bar.dart';
 import '../../ai/presentation/today_briefing_view.dart';
 import '../../tasks/presentation/tasks_view.dart';
 import '../../notes/presentation/notes_view.dart';
 import '../../calendar/presentation/calendar_view.dart';
 import '../../finance/presentation/finance_view.dart';
 import '../../projects/presentation/projects_view.dart';
+import '../../settings/presentation/settings_provider.dart';
 import '../../settings/presentation/settings_view.dart';
 
 class DesktopScaffold extends ConsumerWidget {
@@ -19,11 +21,27 @@ class DesktopScaffold extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final activeSection = ref.watch(activeSectionProvider);
+    final appSettings = ref.watch(appSettingsProvider);
+
+    // En Windows/Desktop, si el usuario activa la Barra Flotante de Kev,
+    // se muestra la mini-barra compacta Always-on-Top sobre otras ventanas.
+    if (appSettings.kevFloatingBubbleEnabled) {
+      return const KevDesktopFloatingBar();
+    }
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.keyK, control: true): () {
           showKevCommandBar(context);
+        },
+        const SingleActivator(
+          LogicalKeyboardKey.keyK,
+          control: true,
+          shift: true,
+        ): () {
+          ref
+              .read(appSettingsProvider.notifier)
+              .setKevFloatingBubbleEnabled(true);
         },
       },
       child: Focus(
@@ -53,14 +71,19 @@ class DesktopScaffold extends ConsumerWidget {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
-                            activeSection.title,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 20,
-                              fontWeight: FontWeight.bold,
+                          Expanded(
+                            child: Text(
+                              activeSection.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
+                          const SizedBox(width: 12),
                           Row(
                             children: [
                               // Botón de acceso directo al Asistente Kev (Ctrl + K)
@@ -100,6 +123,49 @@ class DesktopScaffold extends ConsumerWidget {
                                         ),
                                       ),
                                     ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+
+                              // Botón para pasar a Mini-Barra Flotante de Kev en Windows (Always-on-Top)
+                              InkWell(
+                                key: const Key(
+                                    'desktop_toggle_floating_kev_button'),
+                                onTap: () {
+                                  ref
+                                      .read(appSettingsProvider.notifier)
+                                      .setKevFloatingBubbleEnabled(true);
+                                },
+                                borderRadius: BorderRadius.circular(8),
+                                child: Tooltip(
+                                  message:
+                                      'Minimizar a Mini-Barra Flotante de Kev sobre otras ventanas (Ctrl + Shift + K)',
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0F172A),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                          color: const Color(0xFF475569)),
+                                    ),
+                                    child: const Row(
+                                      children: [
+                                        Icon(Icons.picture_in_picture_alt_rounded,
+                                            size: 15,
+                                            color: Color(0xFF38BDF8)),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          'Kev Flotante',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),

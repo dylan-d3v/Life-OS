@@ -32,6 +32,29 @@ void main() {
     await tester.tap(find.text('Ajustes'));
     await tester.pumpAndSettle();
     expect(find.text('Ajustes del Sistema'), findsOneWidget);
+
+    // Activar Modo Mini-Barra Flotante de Kev en Windows (Always-on-Top)
+    expect(
+      find.byKey(const Key('desktop_toggle_floating_kev_button')),
+      findsOneWidget,
+    );
+    await tester
+        .tap(find.byKey(const Key('desktop_toggle_floating_kev_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Kev AI — Flotante (Siempre Visible)'), findsOneWidget);
+    expect(find.byKey(const Key('windows_floating_kev_input')), findsOneWidget);
+    expect(
+        find.byKey(const Key('windows_floating_mic_button')), findsOneWidget);
+    expect(
+        find.byKey(const Key('windows_floating_send_button')), findsOneWidget);
+
+    // Restaurar a ventana completa de escritorio
+    await tester
+        .tap(find.byKey(const Key('exit_windows_floating_mode_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Ajustes del Sistema'), findsOneWidget);
   });
 }
 

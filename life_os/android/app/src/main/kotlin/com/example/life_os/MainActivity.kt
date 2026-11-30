@@ -1,5 +1,407 @@
 package com.example.life_os
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.util.Locale
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val CHANNEL_NAME = "com.example.life_os/native_system"
+        private const val REQ_NOTIFICATIONS = 9101
+        private const val REQ_RECORD_AUDIO = 9102
+
+        var activeChannel: MethodChannel? = null
+            private set
+
+        private val pendingExternalPrompts = mutableListOf<String>()
+        private var pendingOpenKevVoice = false
+
+        fun dispatchExternalKevPrompt(context: Context, prompt: String) {
+            val channel = activeChannel
+            if (channel != null) {
+                Handler(Looper.getMainLooper()).post {
+                    channel.invokeMethod("onExternalKevPrompt", mapOf("prompt" to prompt))
+                }
+            } else {
+                pendingExternalPrompts.add(prompt)
+                val launchIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                context.startActivity(launchIntent)
+            }
+        }
+
+        fun openAppWithKevVoice(context: Context) {
+            val channel = activeChannel
+            if (channel != null) {
+                Handler(Looper.getMainLooper()).post {
+                    channel.invokeMethod("onOpenKevVoiceModal", null)
+                }
+            } else {
+                pendingOpenKevVoice = true
+            }
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            context.startActivity(launchIntent)
+        }
+
+        fun notifyBubbleStateChanged(enabled: Boolean) {
+            val channel = activeChannel ?: return
+            Handler(Looper.getMainLooper()).post {
+                channel.invokeMethod(
+                    "onKevSettingsChangedFromNative",
+                    mapOf("bubbleEnabled" to enabled)
+                )
+            }
+        }
+    }
+
+    private var inAppRecognizer: SpeechRecognizer? = null
+    private var inAppManualRecording: Boolean = false
+    private var inAppAccumulatedText: String = ""
+    private var inAppLatestPartial: String = ""
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        LifeOsNotificationHelper.ensureChannels(this)
+
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
+        activeChannel = channel
+
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestSystemPermissions" -> {
+                    requestNotificationAndAudioPermissions()
+                    result.success(true)
+                }
+                "showSystemNotification" -> {
+                    val id = call.argument<Int>("notificationId") ?: 1001
+                    val title = call.argument<String>("title") ?: "Life-OS"
+                    val body = call.argument<String>("body") ?: ""
+                    val tone = call.argument<String>("tone") ?: "default"
+                    LifeOsNotificationHelper.showSystemNotification(this, id, title, body, tone)
+                    result.success(true)
+                }
+                "scheduleSystemReminder" -> {
+                    val id = call.argument<Int>("notificationId") ?: 1001
+                    val title = call.argument<String>("title") ?: "Life-OS"
+                    val body = call.argument<String>("body") ?: ""
+                    val scheduledAtMillis = call.argument<Number>("scheduledAtMillis")?.toLong()
+                        ?: System.currentTimeMillis()
+                    val tone = call.argument<String>("tone") ?: "default"
+                    LifeOsNotificationHelper.scheduleAlarm(
+                        this,
+                        id,
+                        title,
+                        body,
+                        scheduledAtMillis,
+                        tone
+                    )
+                    result.success(true)
+                }
+                "cancelSystemReminder" -> {
+                    val id = call.argument<Int>("notificationId") ?: 1001
+                    LifeOsNotificationHelper.cancelAlarm(this, id)
+                    result.success(true)
+                }
+                "cancelAllSystemReminders" -> {
+                    LifeOsNotificationHelper.cancelAllAlarms(this)
+                    result.success(true)
+                }
+                "configureKevSystemService" -> {
+                    val persistentEnabled = call.argument<Boolean>("persistentEnabled") ?: false
+                    val bubbleEnabled = call.argument<Boolean>("bubbleEnabled") ?: false
+                    val statusText = call.argument<String>("statusText")
+                    if (persistentEnabled || bubbleEnabled) {
+                        requestNotificationAndAudioPermissions()
+                    }
+                    configureKevService(persistentEnabled, bubbleEnabled, statusText)
+                    result.success(
+                        mapOf(
+                            "persistentEnabled" to persistentEnabled,
+                            "bubbleEnabled" to (bubbleEnabled && canDrawOverlaysCompat()),
+                            "canDrawOverlays" to canDrawOverlaysCompat()
+                        )
+                    )
+                }
+                "updateKevExecutionResult" -> {
+                    val message = call.argument<String>("message") ?: "Listo"
+                    val isError = call.argument<Boolean>("isError") ?: false
+                    val serviceIntent = Intent(this, KevForegroundService::class.java).apply {
+                        action = KevForegroundService.ACTION_UPDATE_STATUS
+                        putExtra("statusText", message)
+                        putExtra("isError", isError)
+                    }
+                    startKevServiceCompat(serviceIntent)
+                    result.success(true)
+                }
+                "canDrawOverlays" -> {
+                    result.success(canDrawOverlaysCompat())
+                }
+                "requestOverlayPermission" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    }
+                    result.success(canDrawOverlaysCompat())
+                }
+                "startInAppVoice" -> {
+                    val initialText = call.argument<String>("initialText") ?: ""
+                    startInAppContinuousVoice(initialText)
+                    result.success(true)
+                }
+                "stopInAppVoice" -> {
+                    val finalText = stopInAppContinuousVoice()
+                    result.success(finalText)
+                }
+                "consumePendingExternalActions" -> {
+                    val prompts = ArrayList(pendingExternalPrompts)
+                    pendingExternalPrompts.clear()
+                    val openVoice = pendingOpenKevVoice
+                    pendingOpenKevVoice = false
+                    result.success(
+                        mapOf(
+                            "prompts" to prompts,
+                            "openVoice" to openVoice
+                        )
+                    )
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun requestNotificationAndAudioPermissions() {
+        val permissionsToRequest = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                permissionsToRequest.add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (permissionsToRequest.isNotEmpty()) {
+                requestPermissions(permissionsToRequest.toTypedArray(), REQ_NOTIFICATIONS)
+            }
+        }
+    }
+
+    private fun canDrawOverlaysCompat(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(this)
+        } else {
+            true
+        }
+    }
+
+    private fun configureKevService(
+        persistentEnabled: Boolean,
+        bubbleEnabled: Boolean,
+        statusText: String?
+    ) {
+        if (!persistentEnabled && !bubbleEnabled) {
+            val stopIntent = Intent(this, KevForegroundService::class.java).apply {
+                action = KevForegroundService.ACTION_STOP_ALL
+            }
+            try {
+                startService(stopIntent)
+            } catch (_: Exception) {}
+            return
+        }
+
+        val intent = Intent(this, KevForegroundService::class.java).apply {
+            action = KevForegroundService.ACTION_CONFIGURE
+            putExtra("persistentEnabled", persistentEnabled)
+            putExtra("bubbleEnabled", bubbleEnabled)
+            if (!statusText.isNullOrEmpty()) {
+                putExtra("statusText", statusText)
+            }
+        }
+        startKevServiceCompat(intent)
+    }
+
+    private fun startKevServiceCompat(intent: Intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (_: Exception) {
+            try {
+                startService(intent)
+            } catch (_: Exception) {}
+        }
+    }
+
+    // =========================================================================
+    // GRABACIÓN DE VOZ CONTINUA DENTRO DE LA APP (KevCommandBarDialog)
+    // =========================================================================
+
+    private fun startInAppContinuousVoice(initialText: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_RECORD_AUDIO)
+            return
+        }
+
+        inAppManualRecording = true
+        inAppAccumulatedText = initialText.trim()
+        inAppLatestPartial = ""
+        activeChannel?.invokeMethod("onVoiceRecordingStateChanged", mapOf("isRecording" to true))
+        startInAppListeningCycle()
+    }
+
+    private fun startInAppListeningCycle() {
+        try {
+            inAppRecognizer?.destroy()
+        } catch (_: Exception) {}
+
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            inAppManualRecording = false
+            activeChannel?.invokeMethod(
+                "onVoiceRecordingStateChanged",
+                mapOf("isRecording" to false, "error" to "Reconocimiento de voz no disponible")
+            )
+            return
+        }
+
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        inAppRecognizer = recognizer
+
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (!inAppManualRecording) return
+                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val partial = matches?.firstOrNull()?.trim() ?: ""
+                if (partial.isNotEmpty()) {
+                    inAppLatestPartial = partial
+                    val combined = combineStrings(inAppAccumulatedText, partial)
+                    activeChannel?.invokeMethod(
+                        "onVoiceTextUpdated",
+                        mapOf("text" to combined, "isFinalSegment" to false)
+                    )
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val segment = matches?.firstOrNull()?.trim() ?: inAppLatestPartial
+                if (segment.isNotEmpty()) {
+                    inAppAccumulatedText = combineStrings(inAppAccumulatedText, segment)
+                    inAppLatestPartial = ""
+                    activeChannel?.invokeMethod(
+                        "onVoiceTextUpdated",
+                        mapOf("text" to inAppAccumulatedText, "isFinalSegment" to true)
+                    )
+                }
+                if (inAppManualRecording) {
+                    mainHandler.postDelayed({
+                        if (inAppManualRecording) {
+                            startInAppListeningCycle()
+                        }
+                    }, 120)
+                }
+            }
+
+            override fun onError(error: Int) {
+                if (!inAppManualRecording) return
+                if (inAppLatestPartial.isNotEmpty()) {
+                    inAppAccumulatedText = combineStrings(inAppAccumulatedText, inAppLatestPartial)
+                    inAppLatestPartial = ""
+                    activeChannel?.invokeMethod(
+                        "onVoiceTextUpdated",
+                        mapOf("text" to inAppAccumulatedText, "isFinalSegment" to true)
+                    )
+                }
+                mainHandler.postDelayed({
+                    if (inAppManualRecording) {
+                        startInAppListeningCycle()
+                    }
+                }, 200)
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+
+        try {
+            recognizer.startListening(intent)
+        } catch (_: Exception) {
+            inAppManualRecording = false
+            activeChannel?.invokeMethod("onVoiceRecordingStateChanged", mapOf("isRecording" to false))
+        }
+    }
+
+    private fun stopInAppContinuousVoice(): String {
+        inAppManualRecording = false
+        if (inAppLatestPartial.isNotEmpty()) {
+            inAppAccumulatedText = combineStrings(inAppAccumulatedText, inAppLatestPartial)
+            inAppLatestPartial = ""
+        }
+        try {
+            inAppRecognizer?.stopListening()
+            inAppRecognizer?.cancel()
+            inAppRecognizer?.destroy()
+        } catch (_: Exception) {}
+        inAppRecognizer = null
+        activeChannel?.invokeMethod(
+            "onVoiceRecordingStateChanged",
+            mapOf("isRecording" to false, "text" to inAppAccumulatedText)
+        )
+        return inAppAccumulatedText
+    }
+
+    private fun combineStrings(base: String, addition: String): String {
+        val b = base.trim()
+        val a = addition.trim()
+        if (b.isEmpty()) return a
+        if (a.isEmpty()) return b
+        return "$b $a"
+    }
+
+    override fun onDestroy() {
+        stopInAppContinuousVoice()
+        if (activeChannel != null) {
+            activeChannel = null
+        }
+        super.onDestroy()
+    }
+}

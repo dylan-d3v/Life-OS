@@ -7,6 +7,7 @@ import '../../features/settings/presentation/settings_provider.dart';
 import '../../features/tasks/domain/task_item.dart';
 import '../../features/tasks/presentation/tasks_provider.dart';
 import '../providers/crypto_providers.dart';
+import 'android_system_bridge.dart';
 
 /// Tipo de origen de un recordatorio programado.
 enum ReminderKind {
@@ -180,6 +181,17 @@ class NotificationService {
       _fireReminder(entityKey);
     });
 
+    // Programar también en el AlarmManager del sistema Android para que suene incluso en segundo plano
+    AndroidSystemBridge.instance
+        .scheduleSystemReminder(
+          notificationId: notificationId,
+          title: title,
+          body: body,
+          scheduledAt: scheduledAt,
+          tone: _tone,
+        )
+        .ignore();
+
     return true;
   }
 
@@ -338,6 +350,15 @@ class NotificationService {
   void _deliverNotification(TriggeredNotification notification) {
     _triggeredHistory.add(notification);
     _playConfiguredTone(notification.tone);
+    // Publicar notificación nativa real en el panel del sistema operativo Android
+    AndroidSystemBridge.instance
+        .showSystemNotification(
+          notificationId: notification.notificationId,
+          title: notification.title,
+          body: notification.body,
+          tone: notification.tone,
+        )
+        .ignore();
     onNotificationTriggered?.call(notification);
     if (!_controller.isClosed) {
       _controller.add(notification);
@@ -358,7 +379,11 @@ class NotificationService {
   /// Cancela un recordatorio específico por su `entityKey` (ej. `'task:123'`).
   bool cancelReminder(String entityKey) {
     _timers.remove(entityKey)?.cancel();
-    return _scheduled.remove(entityKey) != null;
+    final removed = _scheduled.remove(entityKey);
+    final notificationId =
+        removed?.notificationId ?? computeDeterministicId(entityKey);
+    AndroidSystemBridge.instance.cancelSystemReminder(notificationId).ignore();
+    return removed != null;
   }
 
   /// Cancela todos los recordatorios de un tipo determinado.
@@ -379,6 +404,7 @@ class NotificationService {
     }
     _timers.clear();
     _scheduled.clear();
+    AndroidSystemBridge.instance.cancelAllSystemReminders().ignore();
   }
 
   void dispose() {
@@ -407,6 +433,15 @@ final notificationCoordinatorProvider = Provider<NotificationService>((ref) {
     enabled: settings.notificationsEnabled,
     tone: settings.notificationTone,
   );
+
+  // Sincronizar el servicio en primer plano de Kev (Notificación Permanente + Botón Flotante sobre otras apps)
+  AndroidSystemBridge.instance
+      .configureKevSystemService(
+        persistentEnabled:
+            vault.isUnlocked && settings.kevPersistentNotificationEnabled,
+        bubbleEnabled: vault.isUnlocked && settings.kevFloatingBubbleEnabled,
+      )
+      .ignore();
 
   if (!vault.isUnlocked || !settings.notificationsEnabled) {
     service.cancelAll();

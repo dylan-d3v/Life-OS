@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/backup/backup_service.dart';
+import '../../../core/notifications/android_system_bridge.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/providers/crypto_providers.dart';
 import '../../ai/presentation/ai_providers.dart';
@@ -727,6 +728,110 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                         },
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(color: Color(0xFF334155), height: 1),
+                  const SizedBox(height: 12),
+
+                  // Switch: Notificación Permanente de Kev en el Sistema (Android)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Notificación permanente de Kev en el sistema',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Mantiene a Kev en el panel de notificaciones de Android con botones para hablar por micrófono, escribir desde la notificación o activar el botón flotante.',
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Switch(
+                        key: const Key('kev_persistent_notif_switch'),
+                        value: appSettings.kevPersistentNotificationEnabled,
+                        activeTrackColor: const Color(0xFF6366F1),
+                        onChanged: (val) {
+                          ref
+                              .read(appSettingsProvider.notifier)
+                              .setKevPersistentNotificationEnabled(val);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(color: Color(0xFF334155), height: 1),
+                  const SizedBox(height: 12),
+
+                  // Switch: Botón Flotante de Kev sobre otras apps (Android Overlay / Windows Always-on-Top)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Modo Flotante de Kev sobre otras apps (Android y Windows)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'En Android muestra la burbuja lateral estilo grabadora; en Windows transforma la app en una Mini-Barra Always-on-Top siempre visible sobre otros programas.',
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Switch(
+                        key: const Key('kev_floating_bubble_switch'),
+                        value: appSettings.kevFloatingBubbleEnabled,
+                        activeTrackColor: const Color(0xFF6366F1),
+                        onChanged: (val) {
+                          ref
+                              .read(appSettingsProvider.notifier)
+                              .setKevFloatingBubbleEnabled(val);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    key: const Key('grant_overlay_permission_button'),
+                    onPressed: () async {
+                      await AndroidSystemBridge.instance
+                          .requestOverlayPermission();
+                    },
+                    icon: const Icon(Icons.layers_outlined, size: 16),
+                    label: const Text(
+                        'Configurar Permiso "Mostrar sobre otras apps"'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF38BDF8),
+                      side: const BorderSide(color: Color(0xFF334155)),
+                      textStyle: const TextStyle(fontSize: 12),
+                    ),
                   ),
                   const SizedBox(height: 12),
                   const Divider(color: Color(0xFF334155), height: 1),

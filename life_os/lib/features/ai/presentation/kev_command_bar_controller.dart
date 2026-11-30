@@ -6,6 +6,7 @@ import '../../finance/presentation/finance_provider.dart';
 import '../../notes/presentation/notes_provider.dart';
 import '../../projects/presentation/projects_provider.dart';
 import '../../tasks/presentation/tasks_provider.dart';
+import '../../../core/notifications/android_system_bridge.dart';
 import '../data/kev_action_dispatcher.dart';
 import 'ai_providers.dart';
 
@@ -186,6 +187,16 @@ class KevCommandBarNotifier extends Notifier<KevCommandBarState> {
         markOnboardingCompleted();
       }
 
+      // Actualizar estado en la Notificación Permanente y en el Botón Flotante de Android
+      AndroidSystemBridge.instance
+          .updateKevExecutionResult(
+            message: result.success
+                ? '✅ ${result.userMessage}'
+                : '❌ ${result.userMessage}',
+            isError: !result.success,
+          )
+          .ignore();
+
       return result;
     } catch (e) {
       final errorResult = KevExecutionResult.failure(
@@ -198,6 +209,12 @@ class KevCommandBarNotifier extends Notifier<KevCommandBarState> {
         lastResult: errorResult,
         errorMessage: errorResult.userMessage,
       );
+      AndroidSystemBridge.instance
+          .updateKevExecutionResult(
+            message: '❌ ${errorResult.userMessage}',
+            isError: true,
+          )
+          .ignore();
       return errorResult;
     }
   }

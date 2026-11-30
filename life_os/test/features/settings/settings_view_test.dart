@@ -71,6 +71,10 @@ void main() {
     // Fase 4 (F1 + G1): Verificar secciones de Kev IA y Respaldo de Datos en SettingsView
     expect(find.text('Asistente Inteligente Kev'), findsOneWidget);
     expect(find.byKey(const Key('kev_fab_visible_switch')), findsOneWidget);
+    expect(find.byKey(const Key('kev_persistent_notif_switch')), findsOneWidget);
+    expect(find.byKey(const Key('kev_floating_bubble_switch')), findsOneWidget);
+    expect(
+        find.byKey(const Key('grant_overlay_permission_button')), findsOneWidget);
     expect(find.byKey(const Key('reset_kev_onboarding_button')), findsOneWidget);
 
     expect(find.text('Respaldo y Soberanía de Datos'), findsOneWidget);
