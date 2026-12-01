@@ -8,6 +8,7 @@ import '../../notes/presentation/notes_view.dart';
 import '../../projects/presentation/projects_view.dart';
 import '../../settings/presentation/settings_provider.dart';
 import '../../settings/presentation/settings_view.dart';
+import '../../tasks/presentation/daily_schedule_view.dart';
 import '../../tasks/presentation/tasks_view.dart';
 import 'navigation_provider.dart';
 
@@ -32,7 +33,11 @@ class MobileScaffold extends ConsumerWidget {
       NavSection.tasks => 1,
       NavSection.notes => 2,
       NavSection.finance => 3,
-      NavSection.calendar || NavSection.projects || NavSection.settings => 4,
+      NavSection.schedule ||
+      NavSection.calendar ||
+      NavSection.projects ||
+      NavSection.settings =>
+        4,
     };
 
     return Scaffold(
@@ -229,6 +234,8 @@ class MobileScaffold extends ConsumerWidget {
         return const TodayBriefingView(key: ValueKey('view_today'));
       case NavSection.tasks:
         return const TasksView(key: ValueKey('view_tasks'));
+      case NavSection.schedule:
+        return const DailyScheduleView(key: ValueKey('view_schedule'));
       case NavSection.notes:
         return const NotesView(key: ValueKey('view_notes'));
       case NavSection.calendar:
@@ -245,13 +252,14 @@ class MobileScaffold extends ConsumerWidget {
   void _showMoreOptionsBottomSheet(BuildContext context, WidgetRef ref) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1E293B),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -280,6 +288,25 @@ class MobileScaffold extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
+                ListTile(
+                  leading: const Icon(Icons.schedule_rounded,
+                      color: Color(0xFFF59E0B)),
+                  title: const Text('Horario Diario',
+                      style: TextStyle(color: Colors.white)),
+                  subtitle: const Text(
+                      'Rutinas diarias con alarma y notificación repetitiva',
+                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                  trailing: const Icon(Icons.chevron_right,
+                      color: Color(0xFF64748B)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    ref
+                        .read(activeSectionProvider.notifier)
+                        .select(NavSection.schedule);
+                  },
+                ),
                 ListTile(
                   leading: const Icon(Icons.calendar_month_outlined,
                       color: Color(0xFF38BDF8)),

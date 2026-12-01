@@ -40,6 +40,13 @@ class FakeTaskRepository extends TaskRepository {
     int priority = 2,
     DateTime? dueDate,
     String? projectId,
+    bool isDailyRoutine = false,
+    List<int> routineDaysOfWeek = const [1, 2, 3, 4, 5, 6, 7],
+    String? lastCompletedDate,
+    bool notificationEnabled = true,
+    bool alarmEnabled = false,
+    bool repeatIfPending = false,
+    int repeatIntervalMinutes = 15,
   }) async {
     if (shouldThrow) {
       throw Exception('Error simulado en base de datos de tareas');

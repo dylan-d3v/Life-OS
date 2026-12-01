@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../tasks/presentation/tasks_provider.dart';
 import '../domain/calendar_event_item.dart';
 import 'calendar_provider.dart';
 import 'calendar_theme.dart';
@@ -22,9 +23,18 @@ class CalendarView extends ConsumerWidget {
 
   void _openEventDialog(
     BuildContext context, {
+    WidgetRef? ref,
     CalendarEventItem? eventToEdit,
     DateTime? initialDate,
   }) {
+    if (eventToEdit != null &&
+        eventToEdit.id.startsWith('task:') &&
+        ref != null) {
+      final taskId = eventToEdit.id.substring('task:'.length);
+      _showTaskFromCalendarDialog(context, ref, taskId, eventToEdit);
+      return;
+    }
+
     showDialog(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.65),
@@ -35,11 +45,112 @@ class CalendarView extends ConsumerWidget {
     );
   }
 
+  void _showTaskFromCalendarDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String taskId,
+    CalendarEventItem projectedEvent,
+  ) {
+    final tasks = ref.read(taskListProvider).value ?? const [];
+    final task = tasks.where((t) => t.id == taskId).firstOrNull;
+    final isDone = task?.isCompletedOnDate(projectedEvent.startTime) ?? false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CalendarTheme.panelBg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: Row(
+          children: [
+            Icon(
+              isDone ? Icons.check_circle_rounded : Icons.task_alt_rounded,
+              color: isDone ? const Color(0xFF22C55E) : const Color(0xFF38BDF8),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                task?.title ?? projectedEvent.title,
+                style: const TextStyle(
+                  color: CalendarTheme.textPrimary,
+                  fontSize: 17,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Programada: ${CalendarTheme.formatDayMonthYearShort(projectedEvent.startTime)} a las ${CalendarTheme.formatTime(projectedEvent.startTime)}',
+              style: const TextStyle(
+                color: Color(0xFF38BDF8),
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (projectedEvent.description.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                projectedEvent.description,
+                style: const TextStyle(
+                  color: CalendarTheme.textSecondary,
+                  fontSize: 13,
+                ),
+              ),
+            ],
+            if (projectedEvent.location.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                projectedEvent.location,
+                style: const TextStyle(
+                  color: Color(0xFFF59E0B),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cerrar'),
+          ),
+          ElevatedButton.icon(
+            key: const Key('calendar_toggle_task_done_button'),
+            onPressed: () async {
+              await ref.read(taskListProvider.notifier).toggleStatus(taskId);
+              if (ctx.mounted) Navigator.of(ctx).pop();
+            },
+            icon: Icon(
+              isDone ? Icons.restart_alt_rounded : Icons.check_rounded,
+              size: 16,
+            ),
+            label: Text(
+                isDone ? 'Marcar como Pendiente' : 'Marcar como Completada'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor:
+                  isDone ? const Color(0xFF475569) : const Color(0xFF22C55E),
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _confirmDeleteEvent(
     BuildContext context,
     WidgetRef ref,
     CalendarEventItem event,
   ) async {
+    if (event.id.startsWith('task:')) {
+      final taskId = event.id.substring('task:'.length);
+      await ref.read(taskListProvider.notifier).deleteTask(taskId);
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -194,8 +305,11 @@ class CalendarView extends ConsumerWidget {
                     // ── 3. Panel Lateral Derecho (Agenda y Timeline) ──
                     CalendarAgendaPanel(
                       allEvents: workspaceEvents,
-                      onEditEvent: (event) =>
-                          _openEventDialog(context, eventToEdit: event),
+                      onEditEvent: (event) => _openEventDialog(
+                        context,
+                        ref: ref,
+                        eventToEdit: event,
+                      ),
                       onDeleteEvent: (event) =>
                           _confirmDeleteEvent(context, ref, event),
                       onAddEventForDay: () {
@@ -274,23 +388,26 @@ class CalendarView extends ConsumerWidget {
       case CalendarViewMode.month:
         return CalendarMonthView(
           events: events,
-          onEventTap: (event) => _openEventDialog(context, eventToEdit: event),
+          onEventTap: (event) =>
+              _openEventDialog(context, ref: ref, eventToEdit: event),
           onDateDoubleTap: (date) =>
-              _openEventDialog(context, initialDate: date),
+              _openEventDialog(context, ref: ref, initialDate: date),
         );
       case CalendarViewMode.week:
         return CalendarWeekView(
           events: events,
-          onEventTap: (event) => _openEventDialog(context, eventToEdit: event),
+          onEventTap: (event) =>
+              _openEventDialog(context, ref: ref, eventToEdit: event),
           onSlotTap: (slotDateTime) =>
-              _openEventDialog(context, initialDate: slotDateTime),
+              _openEventDialog(context, ref: ref, initialDate: slotDateTime),
         );
       case CalendarViewMode.day:
         return CalendarDayView(
           events: events,
-          onEventTap: (event) => _openEventDialog(context, eventToEdit: event),
+          onEventTap: (event) =>
+              _openEventDialog(context, ref: ref, eventToEdit: event),
           onSlotTap: (slotDateTime) =>
-              _openEventDialog(context, initialDate: slotDateTime),
+              _openEventDialog(context, ref: ref, initialDate: slotDateTime),
         );
     }
   }

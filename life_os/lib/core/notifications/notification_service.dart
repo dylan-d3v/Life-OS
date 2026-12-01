@@ -12,11 +12,12 @@ import 'android_system_bridge.dart';
 /// Tipo de origen de un recordatorio programado.
 enum ReminderKind {
   task,
+  dailyRoutine,
   calendarEvent,
   dailySummary,
 }
 
-/// Representa un recordatorio programado localmente en el dispositivo.
+/// Representa un recordatorio o alarma programado localmente en el dispositivo.
 class ScheduledReminder {
   final int notificationId;
   final String entityKey;
@@ -25,6 +26,9 @@ class ScheduledReminder {
   final String body;
   final DateTime scheduledAt;
   final String signature;
+  final bool isAlarm;
+  final bool repeatIfPending;
+  final int repeatIntervalMinutes;
 
   const ScheduledReminder({
     required this.notificationId,
@@ -34,10 +38,13 @@ class ScheduledReminder {
     required this.body,
     required this.scheduledAt,
     required this.signature,
+    this.isAlarm = false,
+    this.repeatIfPending = false,
+    this.repeatIntervalMinutes = 0,
   });
 }
 
-/// Evento emitido cuando llega la fecha y hora de un recordatorio.
+/// Evento emitido cuando llega la fecha y hora de un recordatorio o alarma.
 class TriggeredNotification {
   final int notificationId;
   final String entityKey;
@@ -46,6 +53,8 @@ class TriggeredNotification {
   final String body;
   final DateTime triggeredAt;
   final String tone;
+  final bool isAlarm;
+  final bool isRepeatReminder;
 
   const TriggeredNotification({
     required this.notificationId,
@@ -55,21 +64,21 @@ class TriggeredNotification {
     required this.body,
     required this.triggeredAt,
     required this.tone,
+    this.isAlarm = false,
+    this.isRepeatReminder = false,
   });
 }
 
-/// Servicio Multiplataforma de Notificaciones Locales (Fase 5 - E1).
-///
-/// Cumple con el principio Zero-Knowledge: las notificaciones se programan
-/// exclusivamente en memoria local una vez que las tareas y eventos han sido
-/// descifrados en el dispositivo.
+/// Servicio Multiplataforma de Notificaciones del Sistema, Alarmas y Repetición
+/// Anti-Distracción (Fase 5 - E1 + Horario Diario).
 ///
 /// Garantías:
-/// 1. Deduplicación estricta mediante firmas deterministas (`entityKey|timestamp|title`).
-/// 2. Cancelación automática inmediata cuando una tarea pasa a completada, se elimina
-///    o se desactivan las notificaciones en Ajustes.
-/// 3. Reprogramación limpia si la fecha/hora (`dueDate` / `startTime`) o el título cambian.
-/// 4. Soporte de tonos configurables (`default`, `chime`, `urgent`, `silent`).
+/// 1. Deduplicación estricta mediante firmas deterministas.
+/// 2. Cancelación inmediata cuando una tarea o actividad del horario se marca como completada.
+/// 3. Soporte de **Alarma Sonora (`isAlarm: true`)** con sonido de alarma del sistema.
+/// 4. Soporte de **Repetición Persistente (`repeatIfPending: true`)**: si la tarea sigue
+///    sin completarse, vuelve a lanzar la notificación cada `repeatIntervalMinutes`
+///    hasta que el usuario la marque como completada.
 class NotificationService {
   final Map<String, ScheduledReminder> _scheduled = {};
   final Map<String, Timer> _timers = {};
@@ -88,7 +97,7 @@ class NotificationService {
     this.onNotificationTriggered,
   }) : _nowProvider = nowProvider ?? DateTime.now;
 
-  /// Flujo reactivo de notificaciones disparadas para mostrar alertas en la UI / OS.
+  /// Flujo reactivo de notificaciones/alarmas disparadas para mostrar alertas en la UI / OS.
   Stream<TriggeredNotification> get onNotificationStream => _controller.stream;
 
   /// Lista inmutable de recordatorios actualmente pendientes de disparo.
@@ -134,6 +143,10 @@ class NotificationService {
     required String title,
     required String body,
     required DateTime scheduledAt,
+    bool isAlarm = false,
+    bool repeatIfPending = false,
+    int repeatIntervalMinutes = 0,
+    Duration? customRepeatDelay,
   }) {
     if (!_enabled) {
       cancelReminder(entityKey);
@@ -141,17 +154,30 @@ class NotificationService {
     }
 
     final now = _nowProvider();
-    if (!scheduledAt.isAfter(now)) {
-      // No programar recordatorios cuya fecha ya expiró
-      cancelReminder(entityKey);
-      return false;
+    DateTime effectiveTarget = scheduledAt;
+
+    // Si la fecha original ya pasó PERO tiene "Repetir si sigue pendiente" activo,
+    // calculamos el siguiente ciclo futuro (scheduledAt + N * intervalo).
+    if (!effectiveTarget.isAfter(now)) {
+      if (repeatIfPending && repeatIntervalMinutes > 0) {
+        final intervalMs = repeatIntervalMinutes * 60 * 1000;
+        final elapsedMs =
+            now.millisecondsSinceEpoch - effectiveTarget.millisecondsSinceEpoch;
+        final cycles = (elapsedMs ~/ intervalMs) + 1;
+        effectiveTarget = DateTime.fromMillisecondsSinceEpoch(
+          effectiveTarget.millisecondsSinceEpoch + (cycles * intervalMs),
+        );
+      } else {
+        cancelReminder(entityKey);
+        return false;
+      }
     }
 
     final signature =
-        '$entityKey|${scheduledAt.toUtc().toIso8601String()}|$title|$body';
+        '$entityKey|${effectiveTarget.toUtc().toIso8601String()}|$title|$body|$isAlarm|$repeatIfPending|$repeatIntervalMinutes';
 
-    // Si ya se disparó exactamente esta versión del recordatorio, no duplicar
-    if (_firedSignatures.contains(signature)) {
+    // Si ya se disparó exactamente esta instancia y no es repetitiva, no duplicar
+    if (!repeatIfPending && _firedSignatures.contains(signature)) {
       return false;
     }
 
@@ -171,15 +197,20 @@ class NotificationService {
       kind: kind,
       title: title,
       body: body,
-      scheduledAt: scheduledAt,
+      scheduledAt: effectiveTarget,
       signature: signature,
+      isAlarm: isAlarm,
+      repeatIfPending: repeatIfPending,
+      repeatIntervalMinutes: repeatIntervalMinutes,
     );
 
     _scheduled[entityKey] = reminder;
-    final delay = scheduledAt.difference(now);
+    final delay = customRepeatDelay ?? effectiveTarget.difference(now);
     _timers[entityKey] = Timer(delay, () {
       _fireReminder(entityKey);
     });
+
+    final effectiveTone = isAlarm ? 'alarm' : _tone;
 
     // Programar también en el AlarmManager del sistema Android para que suene incluso en segundo plano
     AndroidSystemBridge.instance
@@ -187,39 +218,91 @@ class NotificationService {
           notificationId: notificationId,
           title: title,
           body: body,
-          scheduledAt: scheduledAt,
-          tone: _tone,
+          scheduledAt: effectiveTarget,
+          tone: effectiveTone,
         )
         .ignore();
 
     return true;
   }
 
-  /// Sincroniza la lista completa de tareas con los recordatorios activos:
-  /// - Cancela tareas completadas, canceladas, eliminadas o sin `dueDate`.
-  /// - Programa o reprograma tareas pendientes con `dueDate` futura.
+  /// Sincroniza la lista completa de tareas y actividades del Horario Diario:
+  /// - Cancela tareas completadas hoy, canceladas, eliminadas o con avisos desactivados.
+  /// - Programa alarmas, notificaciones puntuales y ciclos de repetición cada X min/h.
   void syncTaskReminders(List<TaskItem> tasks) {
     if (!_enabled) {
       cancelByKind(ReminderKind.task);
+      cancelByKind(ReminderKind.dailyRoutine);
       return;
     }
 
+    final now = _nowProvider();
     final activeKeys = <String>{};
 
     for (final task in tasks) {
       final key = 'task:${task.id}';
-      final isPending = task.status == TaskStatus.todo ||
-          task.status == TaskStatus.inProgress;
+      final isDoneToday = task.isCompletedOnDate(now);
+      final isCancelled = task.status == TaskStatus.cancelled;
+      final wantsAlert = task.notificationEnabled || task.alarmEnabled;
 
-      if (isPending && task.dueDate != null && task.deletedAt == null) {
+      if (task.deletedAt != null || isCancelled || isDoneToday || !wantsAlert) {
+        cancelReminder(key);
+        continue;
+      }
+
+      DateTime? targetDateTime;
+      if (task.isDailyRoutine) {
+        // Para actividades del Horario Diario: calcular la ocurrencia de hoy (o el próximo día activo)
+        for (int offset = 0; offset < 7; offset++) {
+          final candidateDay = now.add(Duration(days: offset));
+          if (!task.appliesToWeekday(candidateDay.weekday)) continue;
+
+          final candidateTime = DateTime(
+            candidateDay.year,
+            candidateDay.month,
+            candidateDay.day,
+            task.scheduledHour,
+            task.scheduledMinute,
+          );
+
+          if (offset == 0) {
+            // Hoy: si aún no llega la hora, o si tiene repetición activa si no se ha completado
+            if (candidateTime.isAfter(now) ||
+                (task.repeatIfPending && task.repeatIntervalMinutes > 0)) {
+              targetDateTime = candidateTime;
+              break;
+            }
+          } else {
+            targetDateTime = candidateTime;
+            break;
+          }
+        }
+      } else {
+        targetDateTime = task.dueDate;
+      }
+
+      if (targetDateTime != null) {
+        final prefix = task.alarmEnabled
+            ? '🔊 ALARMA'
+            : (task.isDailyRoutine ? '⏰ Horario Diario' : 'Recordatorio de Tarea');
+        final repeatSuffix = task.repeatIfPending
+            ? ' (Se repite cada ${task.formattedRepeatInterval} hasta completarla)'
+            : '';
+
         final scheduled = scheduleReminder(
           entityKey: key,
-          kind: ReminderKind.task,
-          title: 'Recordatorio de Tarea: ${task.title}',
-          body: task.notes.isNotEmpty
-              ? task.notes
-              : 'Tienes una tarea programada para este momento.',
-          scheduledAt: task.dueDate!,
+          kind: task.isDailyRoutine
+              ? ReminderKind.dailyRoutine
+              : ReminderKind.task,
+          title: '$prefix: ${task.title}',
+          body: (task.notes.isNotEmpty
+                  ? task.notes
+                  : 'Tienes esta actividad pendiente en Life-OS.') +
+              repeatSuffix,
+          scheduledAt: targetDateTime,
+          isAlarm: task.alarmEnabled,
+          repeatIfPending: task.repeatIfPending,
+          repeatIntervalMinutes: task.repeatIntervalMinutes,
         );
         if (scheduled) {
           activeKeys.add(key);
@@ -229,9 +312,12 @@ class NotificationService {
       }
     }
 
-    // Cancelar recordatorios de tareas que hayan sido eliminadas de la lista
+    // Cancelar recordatorios de tareas que hayan sido eliminadas o completadas
     final staleKeys = _scheduled.values
-        .where((r) => r.kind == ReminderKind.task && !activeKeys.contains(r.entityKey))
+        .where((r) =>
+            (r.kind == ReminderKind.task ||
+                r.kind == ReminderKind.dailyRoutine) &&
+            !activeKeys.contains(r.entityKey))
         .map((r) => r.entityKey)
         .toList();
 
@@ -319,7 +405,7 @@ class NotificationService {
       entityKey: 'test:notification',
       kind: ReminderKind.task,
       title: 'Notificación de Prueba — Life-OS',
-      body: 'Los recordatorios locales E2EE están activos (Tono: $_tone).',
+      body: 'Los recordatorios del sistema E2EE están activos (Tono: $_tone).',
       triggeredAt: _nowProvider(),
       tone: _tone,
     );
@@ -334,6 +420,7 @@ class NotificationService {
 
     _firedSignatures.add(reminder.signature);
 
+    final effectiveTone = reminder.isAlarm ? 'alarm' : _tone;
     final notification = TriggeredNotification(
       notificationId: reminder.notificationId,
       entityKey: reminder.entityKey,
@@ -341,22 +428,46 @@ class NotificationService {
       title: reminder.title,
       body: reminder.body,
       triggeredAt: _nowProvider(),
-      tone: _tone,
+      tone: effectiveTone,
+      isAlarm: reminder.isAlarm,
+      isRepeatReminder: reminder.repeatIfPending,
     );
 
     _deliverNotification(notification);
+
+    // Si tiene activa la repetición por tarea no completada ("cada X minutos u horas"),
+    // programamos automáticamente el siguiente aviso hasta que el usuario la complete.
+    if (reminder.repeatIfPending && reminder.repeatIntervalMinutes > 0) {
+      final nextRepeatAt = _nowProvider().add(
+        Duration(minutes: reminder.repeatIntervalMinutes),
+      );
+      final cleanTitle = reminder.title.startsWith('🔁 ')
+          ? reminder.title
+          : '🔁 Pendiente aún: ${reminder.title}';
+
+      scheduleReminder(
+        entityKey: reminder.entityKey,
+        kind: reminder.kind,
+        title: cleanTitle,
+        body: reminder.body,
+        scheduledAt: nextRepeatAt,
+        isAlarm: reminder.isAlarm,
+        repeatIfPending: true,
+        repeatIntervalMinutes: reminder.repeatIntervalMinutes,
+      );
+    }
   }
 
   void _deliverNotification(TriggeredNotification notification) {
     _triggeredHistory.add(notification);
-    _playConfiguredTone(notification.tone);
-    // Publicar notificación nativa real en el panel del sistema operativo Android
+    _playConfiguredTone(notification.tone, isAlarm: notification.isAlarm);
+    // Publicar notificación nativa real en el panel del sistema operativo (Android / Windows Toast)
     AndroidSystemBridge.instance
         .showSystemNotification(
           notificationId: notification.notificationId,
           title: notification.title,
           body: notification.body,
-          tone: notification.tone,
+          tone: notification.isAlarm ? 'alarm' : notification.tone,
         )
         .ignore();
     onNotificationTriggered?.call(notification);
@@ -365,10 +476,10 @@ class NotificationService {
     }
   }
 
-  void _playConfiguredTone(String tone) {
-    if (tone == 'silent') return;
+  void _playConfiguredTone(String tone, {bool isAlarm = false}) {
+    if (tone == 'silent' && !isAlarm) return;
     try {
-      if (tone == 'urgent' || tone == 'default') {
+      if (isAlarm || tone == 'alarm' || tone == 'urgent' || tone == 'default') {
         SystemSound.play(SystemSoundType.alert).ignore();
       } else {
         SystemSound.play(SystemSoundType.click).ignore();
@@ -420,7 +531,7 @@ final notificationServiceProvider = Provider<NotificationService>((ref) {
   return service;
 });
 
-/// Coordinador reactivo que sincroniza automáticamente las tareas, eventos y
+/// Coordinador reactivo que sincroniza automáticamente las tareas, horario diario, eventos y
 /// preferencias de Ajustes con [NotificationService] cuando la bóveda está desbloqueada.
 final notificationCoordinatorProvider = Provider<NotificationService>((ref) {
   final service = ref.watch(notificationServiceProvider);
@@ -454,10 +565,9 @@ final notificationCoordinatorProvider = Provider<NotificationService>((ref) {
   service.syncTaskReminders(tasks);
   service.syncCalendarReminders(events);
 
-  final pendingCount = tasks
-      .where((t) =>
-          t.status == TaskStatus.todo || t.status == TaskStatus.inProgress)
-      .length;
+  final now = DateTime.now();
+  final pendingCount =
+      tasks.where((t) => !t.isCompletedOnDate(now) && t.deletedAt == null).length;
   service.scheduleDailySummary(
     hour: settings.dailyReminderHour,
     minute: settings.dailyReminderMinute,

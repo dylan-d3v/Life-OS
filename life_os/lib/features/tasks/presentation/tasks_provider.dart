@@ -198,13 +198,19 @@ class TaskListNotifier extends AsyncNotifier<List<TaskItem>> {
     state = await AsyncValue.guard(_loadTasks);
   }
 
-  /// Crea una nueva tarea, la cifra y la envía a Supabase.
+  /// Crea una nueva tarea o actividad de horario diario, la cifra y la envía a Supabase.
   Future<void> addTask({
     required String title,
     String notes = '',
     int priority = 2,
     DateTime? dueDate,
     String? projectId,
+    bool isDailyRoutine = false,
+    List<int> routineDaysOfWeek = const [1, 2, 3, 4, 5, 6, 7],
+    bool notificationEnabled = true,
+    bool alarmEnabled = false,
+    bool repeatIfPending = false,
+    int repeatIntervalMinutes = 15,
   }) async {
     final repo = ref.read(taskRepositoryProvider);
     final newTask = await repo.createTask(
@@ -213,6 +219,12 @@ class TaskListNotifier extends AsyncNotifier<List<TaskItem>> {
       priority: priority,
       dueDate: dueDate,
       projectId: projectId,
+      isDailyRoutine: isDailyRoutine,
+      routineDaysOfWeek: routineDaysOfWeek,
+      notificationEnabled: notificationEnabled,
+      alarmEnabled: alarmEnabled,
+      repeatIfPending: repeatIfPending,
+      repeatIntervalMinutes: repeatIntervalMinutes,
     );
 
     // Añadir al inicio de la lista local sin recargar todo
@@ -220,17 +232,38 @@ class TaskListNotifier extends AsyncNotifier<List<TaskItem>> {
   }
 
   /// Alterna el estado de una tarea entre pendiente y completada.
+  /// Si es una actividad del Horario Diario (`isDailyRoutine == true`),
+  /// marca o desmarca `lastCompletedDate` con la fecha de hoy para que
+  /// mañana vuelva a amanecer pendiente automáticamente.
   Future<void> toggleStatus(String taskId) async {
     final repo = ref.read(taskRepositoryProvider);
+    final todayKey = TaskItem.formatDateKey(DateTime.now());
+    TaskItem? changedRoutine;
 
     state = state.whenData((tasks) {
       return tasks.map((t) {
         if (t.id != taskId) return t;
+        if (t.isDailyRoutine) {
+          final isDoneToday = t.lastCompletedDate == todayKey;
+          final updatedRoutine = t.copyWith(
+            lastCompletedDate: isDoneToday ? null : todayKey,
+            clearLastCompletedDate: isDoneToday,
+            status: TaskStatus.todo,
+            updatedAt: DateTime.now(),
+          );
+          changedRoutine = updatedRoutine;
+          return updatedRoutine;
+        }
         final newStatus =
             t.status == TaskStatus.done ? TaskStatus.todo : TaskStatus.done;
-        return t.copyWith(status: newStatus);
+        return t.copyWith(status: newStatus, updatedAt: DateTime.now());
       }).toList();
     });
+
+    if (changedRoutine != null) {
+      await repo.updateTask(changedRoutine!);
+      return;
+    }
 
     // Encontrar el estado actualizado y persistirlo
     final currentTasks = state.value ?? [];

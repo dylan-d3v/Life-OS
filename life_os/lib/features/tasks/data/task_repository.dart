@@ -28,12 +28,38 @@ class TaskRepository {
     int priority = 2,
     DateTime? dueDate,
     String? projectId,
+    bool isDailyRoutine = false,
+    List<int> routineDaysOfWeek = const [1, 2, 3, 4, 5, 6, 7],
+    String? lastCompletedDate,
+    bool notificationEnabled = true,
+    bool alarmEnabled = false,
+    bool repeatIfPending = false,
+    int repeatIntervalMinutes = 15,
   }) async {
     final supabase = _requireClient();
     final userId = _requireUserId();
+    final now = DateTime.now();
 
-    // 1. Cifrar campos sensibles
-    final sensitiveData = {'title': title, 'notes': notes};
+    final tempItem = TaskItem(
+      id: 'temp',
+      title: title,
+      notes: notes,
+      priority: priority,
+      dueDate: dueDate,
+      projectId: projectId,
+      createdAt: now,
+      updatedAt: now,
+      isDailyRoutine: isDailyRoutine,
+      routineDaysOfWeek: routineDaysOfWeek,
+      lastCompletedDate: lastCompletedDate,
+      notificationEnabled: notificationEnabled,
+      alarmEnabled: alarmEnabled,
+      repeatIfPending: repeatIfPending,
+      repeatIntervalMinutes: repeatIntervalMinutes,
+    );
+
+    // 1. Cifrar campos sensibles y metadatos de horario/alarma/repetición
+    final sensitiveData = tempItem.toEncryptedFieldsMap();
     final payload = await encryptionService.encryptJson(
       sensitiveData,
       vault.activeKey,

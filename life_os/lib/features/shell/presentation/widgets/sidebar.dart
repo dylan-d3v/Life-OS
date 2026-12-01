@@ -102,6 +102,14 @@ class Sidebar extends ConsumerWidget {
                 ),
                 _buildNavItem(
                   ref: ref,
+                  section: NavSection.schedule,
+                  icon: Icons.schedule_rounded,
+                  label: 'Horario',
+                  isActive: activeSection == NavSection.schedule,
+                  isCollapsed: isCollapsed,
+                ),
+                _buildNavItem(
+                  ref: ref,
                   section: NavSection.notes,
                   icon: Icons.description_outlined,
                   label: 'Notas',

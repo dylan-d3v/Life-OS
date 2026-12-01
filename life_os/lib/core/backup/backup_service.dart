@@ -538,21 +538,49 @@ class BackupService {
         'due_date': t.dueDate?.toUtc().toIso8601String(),
         'created_at': t.createdAt.toUtc().toIso8601String(),
         'updated_at': t.updatedAt.toUtc().toIso8601String(),
+        if (t.isDailyRoutine) 'is_daily_routine': true,
+        if (t.isDailyRoutine) 'routine_days': t.routineDaysOfWeek,
+        if (t.lastCompletedDate != null)
+          'last_completed_date': t.lastCompletedDate,
+        if (!t.notificationEnabled) 'notification_enabled': false,
+        if (t.alarmEnabled) 'alarm_enabled': true,
+        if (t.repeatIfPending) 'repeat_if_pending': true,
+        if (t.repeatIfPending || t.repeatIntervalMinutes != 15)
+          'repeat_interval_minutes': t.repeatIntervalMinutes,
       };
 
-  TaskItem _taskFromMap(Map<String, dynamic> m) => TaskItem(
-        id: m['id'] as String,
-        projectId: m['project_id'] as String?,
-        title: m['title'] as String? ?? '',
-        notes: m['notes'] as String? ?? '',
-        status: TaskStatus.fromString(m['status'] as String? ?? 'todo'),
-        priority: (m['priority'] as num?)?.toInt() ?? 2,
-        dueDate: m['due_date'] != null
-            ? DateTime.parse(m['due_date'] as String)
-            : null,
-        createdAt: DateTime.parse(m['created_at'] as String),
-        updatedAt: DateTime.parse(m['updated_at'] as String),
-      );
+  TaskItem _taskFromMap(Map<String, dynamic> m) {
+    final rawDays = m['routine_days'];
+    final List<int> parsedDays = rawDays is List
+        ? rawDays
+            .map((e) => (e is num) ? e.toInt() : int.tryParse(e.toString()) ?? 1)
+            .where((d) => d >= 1 && d <= 7)
+            .toList()
+        : const [1, 2, 3, 4, 5, 6, 7];
+
+    return TaskItem(
+      id: m['id'] as String,
+      projectId: m['project_id'] as String?,
+      title: m['title'] as String? ?? '',
+      notes: m['notes'] as String? ?? '',
+      status: TaskStatus.fromString(m['status'] as String? ?? 'todo'),
+      priority: (m['priority'] as num?)?.toInt() ?? 2,
+      dueDate: m['due_date'] != null
+          ? DateTime.parse(m['due_date'] as String)
+          : null,
+      createdAt: DateTime.parse(m['created_at'] as String),
+      updatedAt: DateTime.parse(m['updated_at'] as String),
+      isDailyRoutine: m['is_daily_routine'] as bool? ?? false,
+      routineDaysOfWeek:
+          parsedDays.isEmpty ? const [1, 2, 3, 4, 5, 6, 7] : parsedDays,
+      lastCompletedDate: m['last_completed_date'] as String?,
+      notificationEnabled: m['notification_enabled'] as bool? ?? true,
+      alarmEnabled: m['alarm_enabled'] as bool? ?? false,
+      repeatIfPending: m['repeat_if_pending'] as bool? ?? false,
+      repeatIntervalMinutes:
+          (m['repeat_interval_minutes'] as num?)?.toInt() ?? 15,
+    );
+  }
 
   Map<String, dynamic> _noteToMap(NoteItem n) => {
         'id': n.id,

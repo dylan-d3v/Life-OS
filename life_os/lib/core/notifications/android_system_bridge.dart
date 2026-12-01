@@ -146,6 +146,7 @@ class AndroidSystemBridge {
         title: title,
         body: body,
         silent: tone == 'silent',
+        isAlarm: tone == 'alarm',
       );
       return;
     }
@@ -164,18 +165,23 @@ class AndroidSystemBridge {
     required String title,
     required String body,
     required bool silent,
+    bool isAlarm = false,
   }) async {
     try {
       final safeTitle = _escapeXml(title);
       final safeBody = _escapeXml(body);
-      final audioNode =
-          silent ? '<audio silent="true"/>' : '<audio src="ms-winsoundevent:Notification.Default"/>';
+      final audioNode = silent
+          ? '<audio silent="true"/>'
+          : (isAlarm
+              ? '<audio src="ms-winsoundevent:Notification.Looping.Alarm" loop="true"/>'
+              : '<audio src="ms-winsoundevent:Notification.Default"/>');
+      final scenarioAttr = isAlarm ? ' scenario="alarm"' : '';
 
       final psScript = '''
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 \$xmlStr = @"
-<toast>
+<toast$scenarioAttr>
   <visual>
     <binding template="ToastGeneric">
       <text>$safeTitle</text>

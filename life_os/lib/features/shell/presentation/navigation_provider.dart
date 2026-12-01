@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 enum NavSection {
   today,
   tasks,
+  schedule,
   notes,
   calendar,
   finance,
@@ -17,6 +18,8 @@ extension NavSectionX on NavSection {
         return 'Hoy • Briefing';
       case NavSection.tasks:
         return 'Tareas';
+      case NavSection.schedule:
+        return 'Horario Diario';
       case NavSection.notes:
         return 'Notas Diarias';
       case NavSection.calendar:

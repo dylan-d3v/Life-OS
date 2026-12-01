@@ -7,10 +7,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 
 object LifeOsNotificationHelper {
     const val REMINDER_CHANNEL_HIGH = "life_os_reminders_high"
+    const val REMINDER_CHANNEL_ALARM = "life_os_reminders_alarm"
     const val REMINDER_CHANNEL_SILENT = "life_os_reminders_silent"
     const val KEV_PERSISTENT_CHANNEL = "life_os_kev_persistent"
     const val KEV_PERSISTENT_NOTIFICATION_ID = 777001
@@ -28,6 +31,26 @@ object LifeOsNotificationHelper {
         ).apply {
             description = "Notificaciones del sistema para tareas, eventos y resumen diario"
             enableVibration(true)
+            setShowBadge(true)
+        }
+
+        val alarmSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val alarmAudioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val alarmChannel = NotificationChannel(
+            REMINDER_CHANNEL_ALARM,
+            "Alarmas de Tareas y Horario Diario",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Alarmas sonoras de alta prioridad para tareas y horario diario"
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 600, 300, 600, 300, 800)
+            setSound(alarmSoundUri, alarmAudioAttrs)
+            setBypassDnd(true)
             setShowBadge(true)
         }
 
@@ -53,6 +76,7 @@ object LifeOsNotificationHelper {
         }
 
         manager.createNotificationChannel(highChannel)
+        manager.createNotificationChannel(alarmChannel)
         manager.createNotificationChannel(silentChannel)
         manager.createNotificationChannel(kevChannel)
     }
@@ -82,7 +106,11 @@ object LifeOsNotificationHelper {
             pendingFlags
         )
 
-        val channelId = if (tone == "silent") REMINDER_CHANNEL_SILENT else REMINDER_CHANNEL_HIGH
+        val channelId = when (tone) {
+            "silent" -> REMINDER_CHANNEL_SILENT
+            "alarm" -> REMINDER_CHANNEL_ALARM
+            else -> REMINDER_CHANNEL_HIGH
+        }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, channelId)
         } else {
@@ -103,6 +131,10 @@ object LifeOsNotificationHelper {
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
+
+        if (tone == "alarm" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            builder.setCategory(Notification.CATEGORY_ALARM)
+        }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             @Suppress("DEPRECATION")

@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/providers/crypto_providers.dart';
 import '../../../core/providers/supabase_providers.dart';
+import '../../tasks/domain/task_item.dart';
+import '../../tasks/presentation/tasks_provider.dart';
 import '../data/calendar_repository.dart';
 import '../domain/calendar_event_item.dart';
 import 'calendar_theme.dart';
@@ -250,15 +252,61 @@ final filteredCalendarEventsProvider =
   });
 });
 
-/// Proveedor principal del Workspace con filtrado por categoría y búsqueda textual.
+/// Proveedor principal del Workspace con filtrado por categoría, búsqueda textual
+/// e integración automática de las Tareas que tienen fecha y hora asignada.
 final calendarWorkspaceEventsProvider =
     Provider<AsyncValue<List<CalendarEventItem>>>((ref) {
   final baseEventsAsync = ref.watch(filteredCalendarEventsProvider);
+  final tasksAsync = ref.watch(taskListProvider);
+  final filter = ref.watch(calendarFilterProvider);
   final selectedCategories = ref.watch(calendarCategoryFilterProvider);
   final searchQuery = ref.watch(calendarSearchQueryProvider).trim().toLowerCase();
+  final now = DateTime.now();
 
   return baseEventsAsync.whenData((events) {
-    return events.where((event) {
+    // 1. Proyectar tareas con fecha y hora asignada (dueDate != null) como bloques del calendario
+    final taskEvents = <CalendarEventItem>[];
+    final loadedTasks = tasksAsync.hasValue ? (tasksAsync.value ?? const <TaskItem>[]) : const <TaskItem>[];
+
+    for (final task in loadedTasks) {
+      if (task.deletedAt != null || task.dueDate == null) continue;
+      final start = task.dueDate!;
+      final end = start.add(const Duration(minutes: 45));
+
+      final passesTimeFilter = switch (filter) {
+        CalendarFilter.upcoming => end.isAfter(now) || start.isAfter(now),
+        CalendarFilter.all => true,
+        CalendarFilter.past => end.isBefore(now),
+      };
+      if (!passesTimeFilter) continue;
+
+      final isDone = task.isCompletedOnDate(start);
+      final statusIcon = isDone ? '✅' : '☑️';
+      final badges = <String>[
+        if (task.alarmEnabled) '🔊 Alarma',
+        if (task.repeatIfPending) '🔁 Cada ${task.formattedRepeatInterval}',
+      ];
+
+      taskEvents.add(
+        CalendarEventItem(
+          id: 'task:${task.id}',
+          startTime: start,
+          endTime: end,
+          isAllDay: false,
+          title: '$statusIcon Tarea: ${task.title}',
+          description: task.notes,
+          location: badges.join(' • '),
+          category: 'Personal',
+          createdAt: task.createdAt,
+          updatedAt: task.updatedAt,
+        ),
+      );
+    }
+
+    final combined = [...events, ...taskEvents]
+      ..sort((a, b) => a.startTime.compareTo(b.startTime));
+
+    return combined.where((event) {
       // Filtro de categorías
       final matchesCategory = selectedCategories.isEmpty ||
           selectedCategories.contains(event.category) ||

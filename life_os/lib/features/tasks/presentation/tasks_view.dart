@@ -693,6 +693,12 @@ class _TaskCard extends ConsumerWidget {
                                 _ProjectBadge(project: project),
                               if (task.dueDate != null)
                                 _DueDateBadge(dueDate: task.dueDate!),
+                              if (task.alarmEnabled)
+                                const Icon(Icons.alarm_on_rounded,
+                                    size: 14, color: Color(0xFFF59E0B)),
+                              if (task.repeatIfPending)
+                                const Icon(Icons.repeat_rounded,
+                                    size: 14, color: Color(0xFF818CF8)),
                             ],
                           ),
                         ),
@@ -1078,6 +1084,13 @@ class _DueDateBadge extends StatelessWidget {
       textColor = const Color(0xFF94A3B8);
     }
 
+    final hasExplicitTime = dueDate.hour != 0 || dueDate.minute != 0;
+    final timeSuffix =
+        hasExplicitTime ? ' • ${DateFormat('HH:mm').format(dueDate)}' : '';
+    final dateText =
+        (isToday ? 'Hoy' : DateFormat('dd/MM/yyyy').format(dueDate)) +
+            timeSuffix;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
@@ -1090,7 +1103,7 @@ class _DueDateBadge extends StatelessWidget {
           Icon(Icons.calendar_today, size: 11, color: textColor),
           const SizedBox(width: 4),
           Text(
-            isToday ? 'Hoy' : DateFormat('dd/MM/yyyy').format(dueDate),
+            dateText,
             style: TextStyle(color: textColor, fontSize: 11),
           ),
         ],
@@ -1212,9 +1225,16 @@ class _TaskEditorDialog extends ConsumerStatefulWidget {
 class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
   late final TextEditingController _titleCtrl;
   late final TextEditingController _notesCtrl;
+  late final TextEditingController _customIntervalCtrl;
   late int _priority;
   DateTime? _dueDate;
   String? _selectedProjectId;
+  late bool _isDailyRoutine;
+  late bool _notificationEnabled;
+  late bool _alarmEnabled;
+  late bool _repeatIfPending;
+  late int _repeatIntervalMinutes;
+  bool _customUnitIsHours = false;
   bool _isLoading = false;
 
   bool get _isEditing => widget.initialTask != null;
@@ -1222,18 +1242,46 @@ class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
   @override
   void initState() {
     super.initState();
-    _titleCtrl = TextEditingController(text: widget.initialTask?.title ?? '');
-    _notesCtrl = TextEditingController(text: widget.initialTask?.notes ?? '');
-    _priority = widget.initialTask?.priority ?? 2;
-    _dueDate = widget.initialTask?.dueDate;
-    _selectedProjectId = widget.initialTask?.projectId;
+    final init = widget.initialTask;
+    _titleCtrl = TextEditingController(text: init?.title ?? '');
+    _notesCtrl = TextEditingController(text: init?.notes ?? '');
+    _priority = init?.priority ?? 2;
+    _dueDate = init?.dueDate;
+    _selectedProjectId = init?.projectId;
+    _isDailyRoutine = init?.isDailyRoutine ?? false;
+    _notificationEnabled = init?.notificationEnabled ?? true;
+    _alarmEnabled = init?.alarmEnabled ?? false;
+    _repeatIfPending = init?.repeatIfPending ?? false;
+    _repeatIntervalMinutes = init?.repeatIntervalMinutes ?? 15;
+
+    if (_repeatIntervalMinutes >= 60 && _repeatIntervalMinutes % 60 == 0) {
+      _customUnitIsHours = true;
+      _customIntervalCtrl = TextEditingController(
+        text: (_repeatIntervalMinutes ~/ 60).toString(),
+      );
+    } else {
+      _customUnitIsHours = false;
+      _customIntervalCtrl = TextEditingController(
+        text: _repeatIntervalMinutes.toString(),
+      );
+    }
   }
 
   @override
   void dispose() {
     _titleCtrl.dispose();
     _notesCtrl.dispose();
+    _customIntervalCtrl.dispose();
     super.dispose();
+  }
+
+  void _applyCustomIntervalFromInput(String rawValue) {
+    final parsed = int.tryParse(rawValue.trim());
+    if (parsed != null && parsed > 0) {
+      setState(() {
+        _repeatIntervalMinutes = _customUnitIsHours ? (parsed * 60) : parsed;
+      });
+    }
   }
 
   Color _parseColor(String hex) {
@@ -1382,19 +1430,33 @@ class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
               ),
               const SizedBox(height: 14),
 
-              // Fecha de vencimiento
-              Row(
+              // Fecha y Hora de término / Calendario
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text('Fecha límite:',
+                  const Text('Fecha y Hora (Calendario):',
                       style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13)),
-                  const SizedBox(width: 8),
                   TextButton.icon(
+                    key: const Key('task_pick_date_button'),
                     onPressed: _pickDate,
                     icon: const Icon(Icons.calendar_today, size: 14),
                     label: Text(
                       _dueDate != null
                           ? DateFormat('dd/MM/yyyy').format(_dueDate!)
-                          : 'Seleccionar',
+                          : 'Seleccionar fecha',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const Key('task_pick_time_button'),
+                    onPressed: _pickTime,
+                    icon: const Icon(Icons.access_time_rounded, size: 15),
+                    label: Text(
+                      _dueDate != null
+                          ? DateFormat('HH:mm').format(_dueDate!)
+                          : 'Asignar hora',
                       style: const TextStyle(fontSize: 13),
                     ),
                   ),
@@ -1403,9 +1465,243 @@ class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
                       icon: const Icon(Icons.clear, size: 16),
                       onPressed: () => setState(() => _dueDate = null),
                       splashRadius: 14,
-                      tooltip: 'Quitar fecha',
+                      tooltip: 'Quitar fecha y hora',
                     ),
                 ],
+              ),
+              const SizedBox(height: 10),
+
+              // Panel de Alarma, Notificación, Repetición y Horario Diario
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF334155)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Switch 1: Sonar Alarma
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '🔊 Sonar Alarma a la hora asignada',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Switch(
+                          key: const Key('task_alarm_switch'),
+                          value: _alarmEnabled,
+                          activeTrackColor: const Color(0xFFF59E0B),
+                          onChanged: (val) {
+                            setState(() {
+                              _alarmEnabled = val;
+                              if (val && _dueDate == null) {
+                                final now = DateTime.now();
+                                _dueDate = DateTime(
+                                  now.year,
+                                  now.month,
+                                  now.day,
+                                  (now.hour + 1) % 24,
+                                  0,
+                                );
+                              }
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+
+                    // Switch 2: Notificación a la hora
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '🔔 Notificación del Sistema a la hora',
+                            style: TextStyle(color: Colors.white, fontSize: 13),
+                          ),
+                        ),
+                        Switch(
+                          key: const Key('task_notification_switch'),
+                          value: _notificationEnabled,
+                          activeTrackColor: const Color(0xFF0284C7),
+                          onChanged: (val) =>
+                              setState(() => _notificationEnabled = val),
+                        ),
+                      ],
+                    ),
+
+                    // Switch 3: Repetir si no se marca como completada
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '🔁 Repetir si no se marca como completada',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              Text(
+                                'Vuelve a notificar cada X minutos u horas hasta completarla.',
+                                style: TextStyle(
+                                    color: Color(0xFF94A3B8), fontSize: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          key: const Key('task_repeat_switch'),
+                          value: _repeatIfPending,
+                          activeTrackColor: const Color(0xFF6366F1),
+                          onChanged: (val) {
+                            setState(() {
+                              _repeatIfPending = val;
+                              if (val && _dueDate == null) {
+                                final now = DateTime.now();
+                                _dueDate = DateTime(
+                                  now.year,
+                                  now.month,
+                                  now.day,
+                                  (now.hour + 1) % 24,
+                                  0,
+                                );
+                              }
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+
+                    if (_repeatIfPending) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final preset in const [
+                            (5, '5 min', false),
+                            (15, '15 min', false),
+                            (30, '30 min', false),
+                            (60, '1 h', true),
+                            (120, '2 h', true),
+                          ])
+                            ChoiceChip(
+                              label: Text(preset.$2),
+                              selected: _repeatIntervalMinutes == preset.$1,
+                              selectedColor: const Color(0xFF6366F1),
+                              backgroundColor: const Color(0xFF1E293B),
+                              labelStyle: TextStyle(
+                                color: _repeatIntervalMinutes == preset.$1
+                                    ? Colors.white
+                                    : const Color(0xFF94A3B8),
+                                fontSize: 11,
+                              ),
+                              onSelected: (_) {
+                                setState(() {
+                                  _repeatIntervalMinutes = preset.$1;
+                                  _customUnitIsHours = preset.$3;
+                                  _customIntervalCtrl.text = preset.$3
+                                      ? (preset.$1 ~/ 60).toString()
+                                      : preset.$1.toString();
+                                });
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          const Text(
+                            'Cada:',
+                            style: TextStyle(
+                                color: Color(0xFF94A3B8), fontSize: 12),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 72,
+                            child: TextField(
+                              key: const Key('task_custom_interval_input'),
+                              controller: _customIntervalCtrl,
+                              keyboardType: TextInputType.number,
+                              onChanged: _applyCustomIntervalFromInput,
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 13),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 8),
+                                filled: true,
+                                fillColor: const Color(0xFF1E293B),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          DropdownButton<bool>(
+                            value: _customUnitIsHours,
+                            dropdownColor: const Color(0xFF1E293B),
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 12),
+                            items: const [
+                              DropdownMenuItem(
+                                value: false,
+                                child: Text('Minutos'),
+                              ),
+                              DropdownMenuItem(
+                                value: true,
+                                child: Text('Horas'),
+                              ),
+                            ],
+                            onChanged: (isHours) {
+                              if (isHours == null) return;
+                              setState(() => _customUnitIsHours = isHours);
+                              _applyCustomIntervalFromInput(
+                                  _customIntervalCtrl.text);
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
+
+                    const Divider(color: Color(0xFF334155), height: 14),
+                    // Switch 4: Incluir en el Horario Diario de todos los días
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            '⏰ Repetir todos los días en mi Horario Diario',
+                            style: TextStyle(
+                                color: Color(0xFF38BDF8), fontSize: 12),
+                          ),
+                        ),
+                        Switch(
+                          key: const Key('task_daily_routine_switch'),
+                          value: _isDailyRoutine,
+                          activeTrackColor: const Color(0xFF0284C7),
+                          onChanged: (val) =>
+                              setState(() => _isDailyRoutine = val),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
 
               const SizedBox(height: 8),
@@ -1542,7 +1838,38 @@ class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
       },
     );
     if (picked != null) {
-      setState(() => _dueDate = picked);
+      final prev = _dueDate;
+      setState(() {
+        _dueDate = DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          prev?.hour ?? 9,
+          prev?.minute ?? 0,
+        );
+      });
+    }
+  }
+
+  Future<void> _pickTime() async {
+    final base = _dueDate ?? DateTime.now();
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(
+        hour: _dueDate != null ? base.hour : 9,
+        minute: _dueDate != null ? base.minute : 0,
+      ),
+    );
+    if (picked != null) {
+      setState(() {
+        _dueDate = DateTime(
+          base.year,
+          base.month,
+          base.day,
+          picked.hour,
+          picked.minute,
+        );
+      });
     }
   }
 
@@ -1550,6 +1877,7 @@ class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
     final title = _titleCtrl.text.trim();
     if (title.isEmpty) return;
 
+    _applyCustomIntervalFromInput(_customIntervalCtrl.text);
     setState(() => _isLoading = true);
 
     try {
@@ -1559,7 +1887,14 @@ class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
           notes: _notesCtrl.text.trim(),
           priority: _priority,
           dueDate: _dueDate,
+          clearDueDate: _dueDate == null,
           projectId: _selectedProjectId,
+          isDailyRoutine: _isDailyRoutine,
+          notificationEnabled: _notificationEnabled,
+          alarmEnabled: _alarmEnabled,
+          repeatIfPending: _repeatIfPending,
+          repeatIntervalMinutes:
+              _repeatIntervalMinutes < 1 ? 15 : _repeatIntervalMinutes,
           updatedAt: DateTime.now(),
         );
         await ref.read(taskListProvider.notifier).updateTask(updatedTask);
@@ -1570,6 +1905,12 @@ class _TaskEditorDialogState extends ConsumerState<_TaskEditorDialog> {
               priority: _priority,
               dueDate: _dueDate,
               projectId: _selectedProjectId,
+              isDailyRoutine: _isDailyRoutine,
+              notificationEnabled: _notificationEnabled,
+              alarmEnabled: _alarmEnabled,
+              repeatIfPending: _repeatIfPending,
+              repeatIntervalMinutes:
+                  _repeatIntervalMinutes < 1 ? 15 : _repeatIntervalMinutes,
             );
       }
       if (mounted) Navigator.pop(context);

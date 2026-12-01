@@ -104,5 +104,65 @@ void main() {
       service.configure(enabled: false, tone: 'silent');
       expect(service.scheduledReminders, isEmpty);
     });
+
+    test(
+        'repite automáticamente la notificación cada X minutos si repeatIfPending es true y la tarea sigue sin completarse',
+        () async {
+      final dueSoon = currentNow.add(const Duration(milliseconds: 35));
+      final task = TaskItem(
+        id: 'task-repeat-1',
+        title: 'Tomar suplemento diario',
+        status: TaskStatus.todo,
+        dueDate: dueSoon,
+        createdAt: currentNow,
+        updatedAt: currentNow,
+        alarmEnabled: true,
+        repeatIfPending: true,
+        repeatIntervalMinutes: 15,
+      );
+
+      service.syncTaskReminders([task]);
+      expect(service.scheduledReminders.length, equals(1));
+      expect(service.scheduledReminders.first.isAlarm, isTrue);
+
+      // Esperamos el primer disparo
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      expect(triggered.length, equals(1));
+      expect(triggered.first.isAlarm, isTrue);
+
+      // Como la tarea NO se ha marcado como completada y tiene repeatIfPending=true,
+      // debe haber quedado reprogramado automáticamente el siguiente ciclo (+15 min)
+      expect(service.scheduledReminders.length, equals(1));
+      expect(
+        service.scheduledReminders.first.title,
+        contains('Pendiente aún'),
+      );
+
+      // Apenas el usuario marca la tarea como completada, el ciclo de insistencia se cancela
+      service.syncTaskReminders([task.copyWith(status: TaskStatus.done)]);
+      expect(service.scheduledReminders, isEmpty);
+    });
+
+    test(
+        'actividad del Horario Diario (isDailyRoutine) completada hoy se reinicia automáticamente al día siguiente',
+        () {
+      final todayKey = TaskItem.formatDateKey(currentNow);
+      final routine = TaskItem(
+        id: 'routine-1',
+        title: 'Estudiar arquitectura 45 min',
+        dueDate: DateTime(2026, 11, 24, 18, 0),
+        createdAt: currentNow,
+        updatedAt: currentNow,
+        isDailyRoutine: true,
+        lastCompletedDate: todayKey,
+      );
+
+      // Hoy ya fue completada -> isCompletedOnDate(hoy) es true
+      expect(routine.isCompletedOnDate(currentNow), isTrue);
+
+      // Al día siguiente (mañana) -> amanece automáticamente como pendiente (false)
+      final tomorrow = currentNow.add(const Duration(days: 1));
+      expect(routine.isCompletedOnDate(tomorrow), isFalse);
+    });
   });
 }
