@@ -486,4 +486,154 @@ try {
       }
     } catch (_) {}
   }
+
+  // ===========================================================================
+  // BIOMETRÍA NATIVA MULTIPLATAFORMA (HUELLA ANDROID & WINDOWS HELLO)
+  // ===========================================================================
+
+  /// Consulta la disponibilidad real del sensor de Huella Digital (Android)
+  /// o Windows Hello (Windows 10/11).
+  Future<Map<String, dynamic>> checkBiometricAvailability() async {
+    final defaultLabel =
+        (!kIsWeb && Platform.isWindows) ? 'Windows Hello' : 'Huella Digital';
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return {
+        'available': false,
+        'status': 'unavailable',
+        'label': defaultLabel,
+      };
+    }
+
+    try {
+      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
+        'checkBiometricAvailability',
+      );
+      if (res != null) {
+        return {
+          'available': (res['available'] as bool?) ?? false,
+          'status': (res['status'] as String?) ?? 'unavailable',
+          'label': (res['label'] as String?) ?? defaultLabel,
+          if (res['error'] != null) 'error': res['error'].toString(),
+        };
+      }
+    } catch (_) {
+      // Fallback para Windows si se ejecuta sobre un runner previo sin recompilar C++
+      if (_isWindowsDesktopRuntime) {
+        return _checkWindowsHelloPowerShellFallback();
+      }
+    }
+
+    return {
+      'available': false,
+      'status': 'unavailable',
+      'label': defaultLabel,
+    };
+  }
+
+  /// Solicita autenticación biométrica nativa (BiometricPrompt en Android o Windows Hello en Windows).
+  Future<Map<String, dynamic>> authenticateBiometric({
+    required String title,
+    required String reason,
+  }) async {
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return {
+        'authenticated': false,
+        'error': 'Entorno de prueba sin sensor físico',
+      };
+    }
+
+    try {
+      final res = await channel.invokeMethod<Map<dynamic, dynamic>>(
+        'authenticateBiometric',
+        {
+          'title': title,
+          'reason': reason,
+        },
+      );
+      if (res != null) {
+        return {
+          'authenticated': (res['authenticated'] as bool?) ?? false,
+          if (res['error'] != null) 'error': res['error'].toString(),
+        };
+      }
+    } catch (e) {
+      if (_isWindowsDesktopRuntime) {
+        return _authenticateWindowsHelloPowerShellFallback(reason);
+      }
+      return {
+        'authenticated': false,
+        'error': e.toString(),
+      };
+    }
+
+    return {
+      'authenticated': false,
+      'error': 'No se recibió respuesta del sensor biométrico.',
+    };
+  }
+
+  Future<Map<String, dynamic>> _checkWindowsHelloPowerShellFallback() async {
+    try {
+      const ps = r'''
+[Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType = WindowsRuntime] | Out-Null
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+$op = [Windows.Security.Credentials.UI.UserConsentVerifier]::CheckAvailabilityAsync()
+$task = $asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerifierAvailability]).Invoke($null, @($op))
+$task.Wait()
+Write-Output $task.Result
+''';
+      final proc = await Process.run(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
+        runInShell: false,
+      );
+      final out = proc.stdout.toString().trim();
+      final isAvail = out == 'Available';
+      return {
+        'available': isAvail,
+        'status': isAvail ? 'available' : 'unavailable',
+        'label': 'Windows Hello',
+      };
+    } catch (_) {
+      return {
+        'available': false,
+        'status': 'unavailable',
+        'label': 'Windows Hello',
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> _authenticateWindowsHelloPowerShellFallback(
+    String reason,
+  ) async {
+    try {
+      final safeReason = reason.replaceAll("'", '');
+      final ps = '''
+[Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType = WindowsRuntime] | Out-Null
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+\$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { \$_.Name -eq 'AsTask' -and \$_.GetParameters().Count -eq 1 -and \$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+\$op = [Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync('$safeReason')
+\$task = \$asTask.MakeGenericMethod([Windows.Security.Credentials.UI.UserConsentVerificationResult]).Invoke(\$null, @(\$op))
+\$task.Wait()
+Write-Output \$task.Result
+''';
+      final proc = await Process.run(
+        'powershell',
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps],
+        runInShell: false,
+      );
+      final out = proc.stdout.toString().trim();
+      final verified = out == 'Verified';
+      return {
+        'authenticated': verified,
+        if (!verified) 'error': 'Verificación de Windows Hello cancelada o fallida.',
+      };
+    } catch (e) {
+      return {
+        'authenticated': false,
+        'error': e.toString(),
+      };
+    }
+  }
 }

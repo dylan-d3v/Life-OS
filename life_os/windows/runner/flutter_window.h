@@ -2,13 +2,15 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
 #include "win32_window.h"
 
-// A window that does nothing but host a Flutter view.
+// A window that hosts a Flutter view and exposes native Windows Hello biometrics.
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
@@ -23,11 +25,22 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void RegisterNativeSystemChannel();
+  void CheckWindowsHelloAvailability(
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  void RequestWindowsHelloVerification(
+      const std::string& reason,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Native MethodChannel for Windows Hello biometrics.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      native_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

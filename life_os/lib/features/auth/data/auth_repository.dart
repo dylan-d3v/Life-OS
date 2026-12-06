@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:cryptography/cryptography.dart' as crypto;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/auth/biometric_auth_service.dart';
 import '../../../core/crypto/crypto.dart';
 
 /// Repositorio encargado de la autenticación con Supabase y
@@ -8,10 +9,12 @@ import '../../../core/crypto/crypto.dart';
 class AuthRepository {
   final SupabaseClient? client;
   final KeyVaultService vault;
+  final BiometricAuthService? biometricService;
 
   AuthRepository({
     this.client,
     required this.vault,
+    this.biometricService,
   });
 
   User? get currentUser => client?.auth.currentUser;
@@ -139,10 +142,114 @@ class AuthRepository {
     );
   }
 
-  /// Cierra sesión en Supabase, limpia el keystore local y destruye la clave de memoria en la bóveda.
+  /// Cierra sesión en Supabase, limpia el keystore local de auto-sesión y destruye la clave de memoria en la bóveda.
+  /// Nota: Conserva intacto el sobre biométrico cifrado (`BiometricAuthService`) si el usuario vinculó
+  /// su huella / Windows Hello en Ajustes, permitiéndole volver a iniciar sesión desde `AuthScreen`.
   Future<void> signOut() async {
     await vault.clearPersistedKeystore();
     vault.lockVault(clearPersisted: true);
     await client?.auth.signOut();
+  }
+
+  /// Verifica las credenciales de la cuenta actual y vincula la Huella Digital / Windows Hello
+  /// desde el módulo de Ajustes.
+  Future<void> linkBiometricsForCurrentUser({
+    required String accountPassword,
+    String? fallbackMasterPassword,
+  }) async {
+    final supabase = client;
+    if (supabase == null) {
+      throw StateError('El cliente de Supabase no está inicializado.');
+    }
+    final user = supabase.auth.currentUser;
+    final email = user?.email?.trim() ?? '';
+    if (email.isEmpty) {
+      throw StateError(
+        'Debes haber iniciado sesión con tu cuenta antes de vincular la huella digital.',
+      );
+    }
+    if (!vault.isUnlocked) {
+      throw StateError('La bóveda E2EE debe estar desbloqueada para vincular la huella.');
+    }
+
+    final masterPwd = vault.activeMasterPassword ?? fallbackMasterPassword ?? '';
+    if (masterPwd.isEmpty) {
+      throw StateError(
+        'Por seguridad, confirma también tu Contraseña Maestra E2EE para completar la vinculación.',
+      );
+    }
+
+    // 1. Verificar que la contraseña de cuenta ingresada sea válida en Supabase
+    await supabase.auth.signInWithPassword(
+      email: email,
+      password: accountPassword,
+    );
+
+    // 2. Solicitar huella / Windows Hello y guardar el sobre biométrico cifrado AES-256-GCM
+    final bio = biometricService ?? BiometricAuthService();
+    await bio.enrollBiometricCredentials(
+      email: email,
+      accountPassword: accountPassword,
+      masterPassword: masterPwd,
+      derivedKey: vault.activeKey,
+    );
+  }
+
+  /// Inicia sesión en Supabase y desbloquea la bóveda E2EE al instante usando
+  /// Huella Digital (Android) o Windows Hello (Windows).
+  Future<AuthResponse> signInWithBiometrics() async {
+    final supabase = client;
+    if (supabase == null) {
+      throw StateError('El cliente de Supabase no está inicializado.');
+    }
+
+    final bio = biometricService ?? BiometricAuthService();
+    final creds = await bio.authenticateAndRetrieveCredentials();
+
+    final response = await supabase.auth.signInWithPassword(
+      email: creds.email,
+      password: creds.accountPassword,
+    );
+
+    final keyBytes = base64Decode(creds.derivedKeyBase64);
+    final secretKey = crypto.SecretKey(keyBytes);
+
+    vault.setActiveKey(
+      secretKey,
+      masterPassword: creds.masterPassword,
+      derivedKeyBase64: creds.derivedKeyBase64,
+    );
+    await vault.persistSessionToKeystore(
+      key: secretKey,
+      masterPassword: creds.masterPassword,
+      userEmail: creds.email,
+    );
+
+    return response;
+  }
+
+  /// Verifica la Contraseña Maestra E2EE en el modo de emergencia del bloqueo visual (`App Lock`).
+  Future<bool> verifyMasterPasswordEmergency(String enteredPassword) async {
+    final candidate = enteredPassword;
+    if (candidate.isEmpty || !vault.isUnlocked) return false;
+
+    final cachedMaster = vault.activeMasterPassword;
+    if (cachedMaster != null && cachedMaster.isNotEmpty) {
+      return candidate == cachedMaster;
+    }
+
+    final email = currentUser?.email ?? '';
+    final expectedBase64 = vault.activeDerivedKeyBase64;
+    if (email.isEmpty || expectedBase64 == null || expectedBase64.isEmpty) {
+      return false;
+    }
+
+    final salt = await _generateUserSalt(email);
+    final derived = await vault.deriveKeyFromPassword(
+      masterPassword: candidate,
+      salt: salt,
+    );
+    final bytes = await derived.extractBytes();
+    return base64Encode(bytes) == expectedBase64;
   }
 }

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/auth/biometric_auth_service.dart';
 import '../../../core/backup/backup_service.dart';
 import '../../../core/notifications/android_system_bridge.dart';
 import '../../../core/notifications/notification_service.dart';
@@ -28,6 +29,294 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _encryptBackup = true;
   bool _isExporting = false;
   String? _lastBackupStatusMessage;
+  final TextEditingController _customGraceCtrl =
+      TextEditingController(text: '5');
+
+  @override
+  void dispose() {
+    _customGraceCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleToggleShowSavedKey() async {
+    if (_showSavedKey) {
+      setState(() => _showSavedKey = false);
+      return;
+    }
+
+    final bioEnrollment = ref.read(biometricEnrollmentProvider).value;
+    if (bioEnrollment != null && bioEnrollment.isEnrolled) {
+      final verified = await ref
+          .read(biometricAuthServiceProvider)
+          .verifyIdentityOnly(
+            title: 'Revelar Clave Guardada',
+            reason:
+                'Verifica tu identidad con ${bioEnrollment.methodLabel} para mostrar tu Contraseña Maestra E2EE',
+          );
+      if (!mounted) return;
+      if (verified) {
+        setState(() => _showSavedKey = true);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Se requiere ${bioEnrollment.methodLabel} para revelar la clave guardada.',
+            ),
+            backgroundColor: const Color(0xFFEF4444),
+            action: SnackBarAction(
+              label: 'Usar Clave',
+              textColor: Colors.white,
+              onPressed: _showEmergencyRevealKeyDialog,
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
+    setState(() => _showSavedKey = true);
+  }
+
+  Future<void> _showEmergencyRevealKeyDialog() async {
+    final ctrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: const Text(
+          'Confirmar Contraseña Maestra',
+          style: TextStyle(color: Colors.white, fontSize: 16),
+        ),
+        content: TextField(
+          controller: ctrl,
+          obscureText: true,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: InputDecoration(
+            labelText: 'Contraseña Maestra E2EE',
+            labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
+            filled: true,
+            fillColor: const Color(0xFF0F172A),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final ok = await ref
+                  .read(authRepositoryProvider)
+                  .verifyMasterPasswordEmergency(ctrl.text);
+              if (ctx.mounted) Navigator.of(ctx).pop(ok);
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0284C7),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Verificar'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+
+    if (confirmed == true && mounted) {
+      setState(() => _showSavedKey = true);
+    }
+  }
+
+  Future<void> _showEnrollBiometricsDialog({
+    required String methodLabel,
+    required String? userEmail,
+    required bool hasCachedMaster,
+  }) async {
+    final accountPwdCtrl = TextEditingController();
+    final masterPwdCtrl = TextEditingController();
+    bool obscureAcc = true;
+    bool obscureMaster = true;
+    bool isSubmitting = false;
+    String? dialogError;
+
+    final enrolled = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          return AlertDialog(
+            backgroundColor: const Color(0xFF1E293B),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            title: Row(
+              children: [
+                const Icon(Icons.fingerprint_rounded,
+                    color: Color(0xFF38BDF8), size: 22),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Vincular $methodLabel',
+                    style: const TextStyle(color: Colors.white, fontSize: 17),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Cuenta activa: ${userEmail ?? "Sesión actual"}\n\nConfirma tu contraseña de cuenta para enlazarla de forma cifrada (AES-256-GCM) con tu $methodLabel en este equipo.',
+                      style: const TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      key: const Key('enroll_biometric_account_password_input'),
+                      controller: accountPwdCtrl,
+                      obscureText: obscureAcc,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: InputDecoration(
+                        labelText: 'Contraseña de Cuenta',
+                        labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
+                        filled: true,
+                        fillColor: const Color(0xFF0F172A),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureAcc
+                                ? Icons.visibility_off
+                                : Icons.visibility,
+                            color: const Color(0xFF64748B),
+                          ),
+                          onPressed: () =>
+                              setModalState(() => obscureAcc = !obscureAcc),
+                        ),
+                      ),
+                    ),
+                    if (!hasCachedMaster) ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: masterPwdCtrl,
+                        obscureText: obscureMaster,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: InputDecoration(
+                          labelText: 'Contraseña Maestra E2EE',
+                          labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
+                          filled: true,
+                          fillColor: const Color(0xFF0F172A),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              obscureMaster
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                              color: const Color(0xFF64748B),
+                            ),
+                            onPressed: () => setModalState(
+                                () => obscureMaster = !obscureMaster),
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (dialogError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        dialogError!,
+                        style: const TextStyle(
+                          color: Color(0xFFF87171),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed:
+                    isSubmitting ? null : () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancelar'),
+              ),
+              ElevatedButton.icon(
+                key: const Key('confirm_enroll_biometrics_button'),
+                onPressed: isSubmitting
+                    ? null
+                    : () async {
+                        final accPwd = accountPwdCtrl.text;
+                        if (accPwd.length < 6) {
+                          setModalState(() {
+                            dialogError =
+                                'Ingresa tu contraseña de cuenta válida.';
+                          });
+                          return;
+                        }
+                        setModalState(() {
+                          isSubmitting = true;
+                          dialogError = null;
+                        });
+                        try {
+                          await ref
+                              .read(authRepositoryProvider)
+                              .linkBiometricsForCurrentUser(
+                                accountPassword: accPwd,
+                                fallbackMasterPassword:
+                                    masterPwdCtrl.text.trim(),
+                              );
+                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                        } catch (e) {
+                          setModalState(() {
+                            isSubmitting = false;
+                            dialogError = e.toString();
+                          });
+                        }
+                      },
+                icon: const Icon(Icons.fingerprint_rounded, size: 18),
+                label: Text(
+                    isSubmitting ? 'Verificando...' : 'Escanear y Vincular'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0284C7),
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    accountPwdCtrl.dispose();
+    masterPwdCtrl.dispose();
+
+    if (enrolled == true && mounted) {
+      await ref.read(biometricEnrollmentProvider.notifier).refresh();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '✅ $methodLabel vinculado correctamente a tu cuenta.',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+    }
+  }
 
   void _copyToClipboard(String label, String value) {
     Clipboard.setData(ClipboardData(text: value));
@@ -353,6 +642,10 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final vault = ref.watch(keyVaultServiceProvider);
     final authRepo = ref.watch(authRepositoryProvider);
     final appSettings = ref.watch(appSettingsProvider);
+    final bioEnrollmentAsync = ref.watch(biometricEnrollmentProvider);
+    final bioEnrollment = bioEnrollmentAsync.value;
+    final bioMethodLabel = bioEnrollment?.methodLabel ??
+        ref.watch(biometricAuthServiceProvider).platformMethodLabel;
     final currentBundle = ref.watch(currentAccountBackupBundleProvider);
     final notifService = ref.watch(notificationCoordinatorProvider);
     final user = authRepo.currentUser;
@@ -522,9 +815,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                         ),
                         OutlinedButton.icon(
                           key: const Key('toggle_show_saved_key_button'),
-                          onPressed: () {
-                            setState(() => _showSavedKey = !_showSavedKey);
-                          },
+                          onPressed: _handleToggleShowSavedKey,
                           icon: Icon(
                             _showSavedKey
                                 ? Icons.visibility_off_outlined
@@ -654,6 +945,296 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                                 fontSize: 12,
                               ),
                             ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            // ── 1.5 ACCESO BIOMÉTRICO (HUELLA DIGITAL ANDROID & WINDOWS HELLO) ──
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1E293B),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF334155)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.fingerprint_rounded,
+                              size: 20, color: Color(0xFF38BDF8)),
+                          SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              'Acceso Biométrico (Huella / Windows Hello)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: (bioEnrollment?.isEnrolled ?? false)
+                              ? const Color(0xFF065F46)
+                              : const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: (bioEnrollment?.isEnrolled ?? false)
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFF334155),
+                          ),
+                        ),
+                        child: Text(
+                          (bioEnrollment?.isEnrolled ?? false)
+                              ? 'VINCULADO: ${bioEnrollment!.enrolledEmail}'
+                              : ((bioEnrollment?.isHardwareAvailable ?? false)
+                                  ? 'DISPONIBLE ($bioMethodLabel)'
+                                  : 'SIN VINCULAR'),
+                          style: TextStyle(
+                            color: (bioEnrollment?.isEnrolled ?? false)
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFF94A3B8),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Enlaza tu $bioMethodLabel con tu cuenta y bóveda E2EE para iniciar sesión con un toque cuando cierres sesión, y protege la lectura de tu clave guardada.',
+                    style:
+                        const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      if (!(bioEnrollment?.isEnrolled ?? false))
+                        ElevatedButton.icon(
+                          key: const Key('enroll_biometrics_button'),
+                          onPressed: !vault.isUnlocked
+                              ? null
+                              : () => _showEnrollBiometricsDialog(
+                                    methodLabel: bioMethodLabel,
+                                    userEmail: user?.email,
+                                    hasCachedMaster: masterPassword != null &&
+                                        masterPassword.isNotEmpty,
+                                  ),
+                          icon: const Icon(Icons.fingerprint_rounded, size: 18),
+                          label: Text('Vincular $bioMethodLabel a esta cuenta'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF0284C7),
+                            foregroundColor: Colors.white,
+                            textStyle: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        )
+                      else ...[
+                        OutlinedButton.icon(
+                          key: const Key('unlink_biometrics_button'),
+                          onPressed: () async {
+                            await ref
+                                .read(biometricEnrollmentProvider.notifier)
+                                .unlink();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Se desvinculó $bioMethodLabel de este equipo.',
+                                ),
+                                backgroundColor: const Color(0xFF475569),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.link_off_rounded, size: 16),
+                          label: Text('Desvincular $bioMethodLabel'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFF87171),
+                            side: const BorderSide(color: Color(0xFF7F1D1D)),
+                            textStyle: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  const Divider(color: Color(0xFF334155), height: 1),
+                  const SizedBox(height: 12),
+
+                  // Switch opcional: Pedir Huella / Windows Hello al abrir la app
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Pedir $bioMethodLabel al abrir o volver a la app',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Oculta tus pantallas privadas tras estar fuera de la app (por defecto 5 min) sin apagar alarmas ni Kev rápido.',
+                              style: TextStyle(
+                                color: Color(0xFF94A3B8),
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Switch(
+                        key: const Key('biometric_app_lock_switch'),
+                        value: appSettings.biometricAppLockEnabled,
+                        activeTrackColor: const Color(0xFF0284C7),
+                        onChanged: (enabled) async {
+                          if (enabled && !(bioEnrollment?.isEnrolled ?? false)) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Primero vincula tu $bioMethodLabel con el botón superior.',
+                                ),
+                                backgroundColor: const Color(0xFFF59E0B),
+                              ),
+                            );
+                            return;
+                          }
+                          await ref
+                              .read(appSettingsProvider.notifier)
+                              .setBiometricAppLockEnabled(enabled);
+                        },
+                      ),
+                    ],
+                  ),
+
+                  if (appSettings.biometricAppLockEnabled) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Tiempo de gracia antes de bloquear (${appSettings.formattedGracePeriod}):',
+                      style: const TextStyle(
+                        color: Color(0xFFCBD5E1),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final preset in const [
+                          (0, 'Inmediato'),
+                          (1, '1 min'),
+                          (5, '5 min'),
+                          (15, '15 min'),
+                          (-1, 'Solo al iniciar app'),
+                        ])
+                          ChoiceChip(
+                            key: Key('biometric_grace_chip_${preset.$1}'),
+                            label: Text(preset.$2),
+                            selected: appSettings.biometricLockGraceMinutes ==
+                                preset.$1,
+                            selectedColor: const Color(0xFF0284C7),
+                            backgroundColor: const Color(0xFF0F172A),
+                            labelStyle: TextStyle(
+                              color: appSettings.biometricLockGraceMinutes ==
+                                      preset.$1
+                                  ? Colors.white
+                                  : const Color(0xFF94A3B8),
+                              fontSize: 12,
+                            ),
+                            onSelected: (_) {
+                              if (preset.$1 > 0) {
+                                _customGraceCtrl.text = preset.$1.toString();
+                              }
+                              ref
+                                  .read(appSettingsProvider.notifier)
+                                  .setBiometricLockGraceMinutes(preset.$1);
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Text(
+                          'Minutos personalizados:',
+                          style:
+                              TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                        ),
+                        SizedBox(
+                          width: 76,
+                          child: TextField(
+                            key: const Key('biometric_custom_grace_input'),
+                            controller: _customGraceCtrl,
+                            keyboardType: TextInputType.number,
+                            style: const TextStyle(
+                                color: Colors.white, fontSize: 13),
+                            onChanged: (val) {
+                              final mins = int.tryParse(val.trim());
+                              if (mins != null && mins >= 0) {
+                                ref
+                                    .read(appSettingsProvider.notifier)
+                                    .setBiometricLockGraceMinutes(mins);
+                              }
+                            },
+                            decoration: InputDecoration(
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 8),
+                              filled: true,
+                              fillColor: const Color(0xFF0F172A),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('lock_app_now_button'),
+                          onPressed: () {
+                            ref.read(appLockProvider.notifier).lockNow();
+                          },
+                          icon: const Icon(Icons.lock_outline, size: 15),
+                          label: const Text('Bloquear Ahora'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF38BDF8),
+                            side: const BorderSide(color: Color(0xFF334155)),
+                            textStyle: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ],

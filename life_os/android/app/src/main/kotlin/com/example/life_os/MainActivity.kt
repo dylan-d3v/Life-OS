@@ -1,12 +1,17 @@
 package com.example.life_os
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.hardware.fingerprint.FingerprintManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -17,6 +22,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -184,6 +190,15 @@ class MainActivity : FlutterActivity() {
                             "openVoice" to openVoice
                         )
                     )
+                }
+                "checkBiometricAvailability" -> {
+                    result.success(checkAndroidBiometricAvailability())
+                }
+                "authenticateBiometric" -> {
+                    val title = call.argument<String>("title") ?: "Verificación Biométrica"
+                    val reason = call.argument<String>("reason")
+                        ?: "Coloca tu huella digital para continuar en Life-OS"
+                    authenticateWithAndroidBiometrics(title, reason, result)
                 }
                 else -> result.notImplemented()
             }
@@ -395,6 +410,149 @@ class MainActivity : FlutterActivity() {
         if (b.isEmpty()) return a
         if (a.isEmpty()) return b
         return "$b $a"
+    }
+
+    // =========================================================================
+    // AUTENTICACIÓN BIOMÉTRICA NATIVA ANDROID (HUELLA DIGITAL / BIOMETRÍA)
+    // =========================================================================
+
+    private fun checkAndroidBiometricAvailability(): Map<String, Any> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bm = getSystemService(BiometricManager::class.java)
+                val code = bm?.canAuthenticate(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK
+                ) ?: BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
+                val status = when (code) {
+                    BiometricManager.BIOMETRIC_SUCCESS -> "available"
+                    BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "not_enrolled"
+                    BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "no_hardware"
+                    else -> "unavailable"
+                }
+                mapOf(
+                    "available" to (code == BiometricManager.BIOMETRIC_SUCCESS),
+                    "status" to status,
+                    "label" to "Huella Digital"
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val bm = getSystemService(BiometricManager::class.java)
+                @Suppress("DEPRECATION")
+                val code = bm?.canAuthenticate() ?: BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
+                val status = when (code) {
+                    BiometricManager.BIOMETRIC_SUCCESS -> "available"
+                    BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "not_enrolled"
+                    BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "no_hardware"
+                    else -> "unavailable"
+                }
+                mapOf(
+                    "available" to (code == BiometricManager.BIOMETRIC_SUCCESS),
+                    "status" to status,
+                    "label" to "Huella Digital"
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                @Suppress("DEPRECATION")
+                val fm = getSystemService(Context.FINGERPRINT_SERVICE) as? FingerprintManager
+                @Suppress("DEPRECATION")
+                val hasHw = fm?.isHardwareDetected == true
+                @Suppress("DEPRECATION")
+                val enrolled = fm?.hasEnrolledFingerprints() == true
+                val status = when {
+                    hasHw && enrolled -> "available"
+                    hasHw && !enrolled -> "not_enrolled"
+                    else -> "no_hardware"
+                }
+                mapOf(
+                    "available" to (hasHw && enrolled),
+                    "status" to status,
+                    "label" to "Huella Digital"
+                )
+            } else {
+                mapOf("available" to false, "status" to "no_hardware", "label" to "Huella Digital")
+            }
+        } catch (e: Exception) {
+            mapOf(
+                "available" to false,
+                "status" to "unavailable",
+                "label" to "Huella Digital",
+                "error" to (e.message ?: "Error al consultar sensor biométrico")
+            )
+        }
+    }
+
+    private fun authenticateWithAndroidBiometrics(
+        title: String,
+        reason: String,
+        result: MethodChannel.Result
+    ) {
+        val completed = AtomicBoolean(false)
+        fun finishOnce(authenticated: Boolean, errorMsg: String? = null) {
+            if (completed.compareAndSet(false, true)) {
+                mainHandler.post {
+                    result.success(
+                        mapOf(
+                            "authenticated" to authenticated,
+                            "error" to errorMsg
+                        )
+                    )
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (km?.isKeyguardSecure == true) {
+                finishOnce(false, "Se requiere Android 9+ para BiometricPrompt nativo.")
+            } else {
+                finishOnce(false, "El dispositivo no tiene bloqueo biométrico configurado.")
+            }
+            return
+        }
+
+        try {
+            val builder = BiometricPrompt.Builder(this)
+                .setTitle(title)
+                .setDescription(reason)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK
+                )
+            }
+
+            builder.setNegativeButton("Cancelar", mainExecutor) { _, _ ->
+                finishOnce(false, "Cancelado por el usuario")
+            }
+
+            val prompt = builder.build()
+            val cancellationSignal = CancellationSignal()
+
+            prompt.authenticate(
+                cancellationSignal,
+                mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        authResult: BiometricPrompt.AuthenticationResult?
+                    ) {
+                        finishOnce(true, null)
+                    }
+
+                    override fun onAuthenticationError(
+                        errorCode: Int,
+                        errString: CharSequence?
+                    ) {
+                        finishOnce(false, errString?.toString() ?: "Autenticación cancelada")
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        // Permite reintentar en el propio diálogo nativo de Android
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            finishOnce(false, e.message ?: "No se pudo iniciar el lector de huella")
+        }
     }
 
     override fun onDestroy() {

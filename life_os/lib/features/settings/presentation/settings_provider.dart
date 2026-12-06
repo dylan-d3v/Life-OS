@@ -12,6 +12,8 @@ class AppSettingsState {
   final int dailyReminderHour;
   final int dailyReminderMinute;
   final String notificationTone;
+  final bool biometricAppLockEnabled;
+  final int biometricLockGraceMinutes;
 
   const AppSettingsState({
     this.kevFabVisible = true,
@@ -21,10 +23,19 @@ class AppSettingsState {
     this.dailyReminderHour = 9,
     this.dailyReminderMinute = 0,
     this.notificationTone = 'default',
+    this.biometricAppLockEnabled = false,
+    this.biometricLockGraceMinutes = 5,
   });
 
   String get formattedReminderTime =>
       '${dailyReminderHour.toString().padLeft(2, '0')}:${dailyReminderMinute.toString().padLeft(2, '0')}';
+
+  String get formattedGracePeriod {
+    if (biometricLockGraceMinutes < 0) return 'Solo al iniciar la app';
+    if (biometricLockGraceMinutes == 0) return 'Inmediato';
+    if (biometricLockGraceMinutes == 1) return '1 minuto';
+    return '$biometricLockGraceMinutes minutos';
+  }
 
   AppSettingsState copyWith({
     bool? kevFabVisible,
@@ -34,6 +45,8 @@ class AppSettingsState {
     int? dailyReminderHour,
     int? dailyReminderMinute,
     String? notificationTone,
+    bool? biometricAppLockEnabled,
+    int? biometricLockGraceMinutes,
   }) {
     return AppSettingsState(
       kevFabVisible: kevFabVisible ?? this.kevFabVisible,
@@ -45,6 +58,10 @@ class AppSettingsState {
       dailyReminderHour: dailyReminderHour ?? this.dailyReminderHour,
       dailyReminderMinute: dailyReminderMinute ?? this.dailyReminderMinute,
       notificationTone: notificationTone ?? this.notificationTone,
+      biometricAppLockEnabled:
+          biometricAppLockEnabled ?? this.biometricAppLockEnabled,
+      biometricLockGraceMinutes:
+          biometricLockGraceMinutes ?? this.biometricLockGraceMinutes,
     );
   }
 }
@@ -63,6 +80,10 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
       'life_os_setting_daily_reminder_minute';
   static const String _kNotificationToneKey =
       'life_os_setting_notification_tone';
+  static const String kBiometricAppLockEnabledKey =
+      'life_os_setting_biometric_app_lock_enabled';
+  static const String kBiometricLockGraceMinutesKey =
+      'life_os_setting_biometric_lock_grace_minutes';
 
   StreamSubscription<bool>? _nativeBubbleSub;
 
@@ -94,6 +115,10 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
         dailyReminderHour: prefs.getInt(_kDailyReminderHourKey) ?? 9,
         dailyReminderMinute: prefs.getInt(_kDailyReminderMinuteKey) ?? 0,
         notificationTone: prefs.getString(_kNotificationToneKey) ?? 'default',
+        biometricAppLockEnabled:
+            prefs.getBool(kBiometricAppLockEnabledKey) ?? false,
+        biometricLockGraceMinutes:
+            prefs.getInt(kBiometricLockGraceMinutesKey) ?? 5,
       );
     } catch (_) {}
   }
@@ -156,6 +181,22 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kNotificationToneKey, tone);
+    } catch (_) {}
+  }
+
+  Future<void> setBiometricAppLockEnabled(bool enabled) async {
+    state = state.copyWith(biometricAppLockEnabled: enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(kBiometricAppLockEnabledKey, enabled);
+    } catch (_) {}
+  }
+
+  Future<void> setBiometricLockGraceMinutes(int minutes) async {
+    state = state.copyWith(biometricLockGraceMinutes: minutes);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(kBiometricLockGraceMinutesKey, minutes);
     } catch (_) {}
   }
 }

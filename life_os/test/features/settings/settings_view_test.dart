@@ -3,6 +3,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:life_os/core/auth/biometric_auth_service.dart';
 import 'package:life_os/core/crypto/crypto.dart';
 import 'package:life_os/core/providers/crypto_providers.dart';
 import 'package:life_os/features/settings/presentation/settings_view.dart';
@@ -14,6 +15,42 @@ class _UnlockedVaultNotifier extends KeyVaultNotifier {
 
   @override
   KeyVaultService build() => unlockedVault;
+}
+
+class _ControllableBioAdapter implements BiometricPlatformAdapter {
+  bool allowAuth;
+  int calls = 0;
+  _ControllableBioAdapter({required this.allowAuth});
+
+  @override
+  Future<BiometricAvailability> checkAvailability() async {
+    return const BiometricAvailability(
+      isAvailable: true,
+      status: 'available',
+      methodLabel: 'Windows Hello',
+    );
+  }
+
+  @override
+  Future<BiometricAuthResult> authenticate({
+    required String title,
+    required String reason,
+  }) async {
+    calls++;
+    return BiometricAuthResult(authenticated: allowAuth);
+  }
+}
+
+class _EnrolledBioStateNotifier extends BiometricEnrollmentNotifier {
+  @override
+  Future<BiometricEnrollmentState> build() async {
+    return const BiometricEnrollmentState(
+      isHardwareAvailable: true,
+      hardwareStatus: 'available',
+      methodLabel: 'Windows Hello',
+      enrolledEmail: 'dylan@lifeos.app',
+    );
+  }
 }
 
 void main() {
@@ -68,6 +105,14 @@ void main() {
 
     expect(find.byKey(const Key('revealed_master_password')), findsNothing);
 
+    // Verificar nueva sección de Acceso Biométrico (Huella / Windows Hello)
+    expect(
+      find.text('Acceso Biométrico (Huella / Windows Hello)'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('enroll_biometrics_button')), findsOneWidget);
+    expect(find.byKey(const Key('biometric_app_lock_switch')), findsOneWidget);
+
     // Fase 4 (F1 + G1): Verificar secciones de Kev IA y Respaldo de Datos en SettingsView
     expect(find.text('Asistente Inteligente Kev'), findsOneWidget);
     expect(find.byKey(const Key('kev_fab_visible_switch')), findsOneWidget);
@@ -87,5 +132,52 @@ void main() {
     expect(find.byKey(const Key('daily_reminder_time_button')), findsOneWidget);
     expect(find.byKey(const Key('tone_chip_chime')), findsOneWidget);
     expect(find.byKey(const Key('test_notification_button')), findsOneWidget);
+  });
+
+  testWidgets(
+      'SettingsView exige verificación de Huella / Windows Hello antes de Mostrar Clave Guardada cuando hay biometría vinculada',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final vault = KeyVaultService();
+    vault.setActiveKey(
+      SecretKey(List<int>.generate(32, (i) => i + 1)),
+      masterPassword: 'ClaveProtegidaConHuella',
+    );
+    final adapter = _ControllableBioAdapter(allowAuth: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          keyVaultServiceProvider.overrideWith(
+            () => _UnlockedVaultNotifier(vault),
+          ),
+          biometricAuthServiceProvider.overrideWithValue(
+            BiometricAuthService(adapter: adapter),
+          ),
+          biometricEnrollmentProvider.overrideWith(
+            _EnrolledBioStateNotifier.new,
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SettingsView(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Si Windows Hello / Huella falla o se cancela, NO se revela la clave maestra
+    await tester.tap(find.byKey(const Key('toggle_show_saved_key_button')));
+    await tester.pumpAndSettle();
+    expect(adapter.calls, equals(1));
+    expect(find.byKey(const Key('revealed_master_password')), findsNothing);
+
+    // 2. Si Windows Hello / Huella aprueba la identidad, SÍ se revela la clave maestra
+    adapter.allowAuth = true;
+    await tester.tap(find.byKey(const Key('toggle_show_saved_key_button')));
+    await tester.pumpAndSettle();
+    expect(adapter.calls, equals(2));
+    expect(find.text('ClaveProtegidaConHuella'), findsOneWidget);
   });
 }
