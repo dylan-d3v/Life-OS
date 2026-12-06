@@ -81,7 +81,7 @@ void setup() {
     // Si despertó únicamente por el temporizador de 1 minuto para actualizar la hora grande en reposo
     // y el usuario NO está presionando el botón PTT: refrescar pantalla rápido sin encender Wi-Fi ni audio
     if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && digitalRead(PIN_BUTTON_PTT) == HIGH) {
-        if (oledDisplay.begin()) {
+        if (oledDisplay.begin(false)) {
             oledDisplay.showDeepSleepClockScreen();
             powerManager.enterDeepSleep(OledDisplay::getSecondsUntilNextMinute());
         } else {

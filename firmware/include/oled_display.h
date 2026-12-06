@@ -26,9 +26,10 @@ public:
 
     /**
      * Inicializa el bus I2C (SDA=D21, SCL=D19) y la pantalla SSD1306 (0x3C).
+     * @param clearOnInit Si es false (despertar silencioso de reloj), no borra la pantalla al iniciar.
      * @return true si la pantalla respondió en el bus I2C.
      */
-    bool begin();
+    bool begin(bool clearOnInit = true);
 
     bool isAvailable() const { return _isAvailable; }
 
