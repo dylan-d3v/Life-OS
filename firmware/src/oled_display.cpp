@@ -63,9 +63,8 @@ uint32_t OledDisplay::getSecondsUntilNextMinute() {
     return 60;
 }
 
-bool OledDisplay::begin() {
-    Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN);
-    Wire.setClock(400000UL); // 400 kHz Fast I2C
+bool OledDisplay::begin(bool clearOnInit) {
+    Wire.begin(OLED_SDA_PIN, OLED_SCL_PIN, 400000UL);
 
     // Comprobar presencia física de la pantalla en 0x3C para no bloquear si está desconectada
     Wire.beginTransmission(OLED_I2C_ADDRESS);
@@ -77,17 +76,23 @@ bool OledDisplay::begin() {
         return false;
     }
 
-    if (!_display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS)) {
+    // periphBegin=false evita reiniciar Wire por segunda vez
+    if (!_display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDRESS, false, false)) {
         Serial.println(F("[OLED] Error inicializando controlador SSD1306."));
         _isAvailable = false;
         return false;
     }
 
-    _display.dim(false);
-    _display.clearDisplay();
+    _display.ssd1306_command(SSD1306_DISPLAYON);
+    _display.ssd1306_command(SSD1306_SETCONTRAST);
+    _display.ssd1306_command(0xCF); // Brillo nítido compatible con paneles GME12864 / SSD1315
     _display.setTextColor(SSD1306_WHITE);
     _display.cp437(true);
-    _display.display();
+
+    if (clearOnInit) {
+        _display.clearDisplay();
+        _display.display();
+    }
 
     _isAvailable = true;
     Serial.printf("[OLED] Pantalla 128x64 lista en 0x%02X (SDA=D%d, SCL=D%d)\n",
@@ -321,7 +326,11 @@ void OledDisplay::showDeepSleepClockScreen() {
 
     drawCenteredLine(54, "Pulsa PTT para activar", 1);
 
-    // Atenuar brillo para modo descanso profundo
-    _display.dim(true);
+    // Nota crítica GME12864 (SSD1315): NO usar _display.dim(true) porque envía contraste=0x00
+    // y apaga por completo los píxeles en este modelo de pantalla. Usamos contraste visible y constante.
+    _display.ssd1306_command(SSD1306_DISPLAYON);
+    _display.ssd1306_command(SSD1306_SETCONTRAST);
+    _display.ssd1306_command(0x8F);
     _display.display();
+    delay(25); // Asegura que la trama I2C termine antes de que el ESP32 entre en Deep Sleep
 }
