@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/auth/biometric_auth_service.dart';
 import 'auth_controller.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
@@ -18,6 +19,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   bool _isSignUp = false;
   bool _obscurePassword = true;
   bool _obscureMasterKey = true;
+  bool _prefilledEnrolledEmail = false;
 
   @override
   void dispose() {
@@ -54,6 +56,21 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
+    final bioEnrollmentAsync = ref.watch(biometricEnrollmentProvider);
+    final bioEnrollment = bioEnrollmentAsync.value;
+
+    if (!_prefilledEnrolledEmail &&
+        !_isSignUp &&
+        bioEnrollment != null &&
+        bioEnrollment.isEnrolled &&
+        _emailController.text.isEmpty) {
+      _prefilledEnrolledEmail = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _emailController.text.isEmpty) {
+          _emailController.text = bioEnrollment.enrolledEmail!;
+        }
+      });
+    }
 
     ref.listen<AsyncValue<void>>(authControllerProvider, (_, state) {
       if (state.hasError) {
@@ -309,6 +326,95 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                             ),
                           ),
                   ),
+
+                  // Opción de Inicio de Sesión Biométrico (Huella Digital en Android / Windows Hello en Windows)
+                  // Solo aparece cuando el usuario ya vinculó previamente su huella desde Ajustes.
+                  if (!_isSignUp &&
+                      bioEnrollment != null &&
+                      bioEnrollment.isEnrolled) ...[
+                    const SizedBox(height: 20),
+                    const Row(
+                      children: [
+                        Expanded(
+                          child: Divider(color: Color(0xFF334155), height: 1),
+                        ),
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            'o acceso biométrico rápido',
+                            style: TextStyle(
+                              color: Color(0xFF64748B),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: Divider(color: Color(0xFF334155), height: 1),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    OutlinedButton(
+                      key: const Key('biometric_sign_in_button'),
+                      onPressed: authState.isLoading
+                          ? null
+                          : () {
+                              ref
+                                  .read(authControllerProvider.notifier)
+                                  .signInWithBiometrics();
+                            },
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF38BDF8),
+                        backgroundColor: const Color(0xFF0F172A),
+                        side: const BorderSide(
+                          color: Color(0xFF0284C7),
+                          width: 1.4,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.fingerprint_rounded,
+                            size: 26,
+                            color: Color(0xFF38BDF8),
+                          ),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Entrar con ${bioEnrollment.methodLabel}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                Text(
+                                  'Cuenta vinculada: ${bioEnrollment.enrolledEmail}',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFF94A3B8),
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

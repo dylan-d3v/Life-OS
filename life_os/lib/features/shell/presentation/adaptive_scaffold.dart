@@ -3,11 +3,13 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/auth/biometric_auth_service.dart';
 import '../../../core/notifications/android_system_bridge.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/sync/realtime_sync_service.dart';
 import '../../ai/presentation/kev_command_bar_controller.dart';
 import '../../ai/presentation/kev_command_bar_dialog.dart';
+import '../../auth/presentation/biometric_lock_overlay.dart';
 import 'desktop_scaffold.dart';
 import 'mobile_scaffold.dart';
 
@@ -126,6 +128,7 @@ class _AdaptiveScaffoldState extends ConsumerState<AdaptiveScaffold>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     ref.read(realtimeSyncServiceProvider).handleLifecycleState(state);
+    ref.read(appLockProvider.notifier).handleLifecycleChange(state);
     if (state == AppLifecycleState.resumed) {
       AndroidSystemBridge.instance.consumePendingExternalActions().ignore();
     }
@@ -133,9 +136,15 @@ class _AdaptiveScaffoldState extends ConsumerState<AdaptiveScaffold>
 
   @override
   Widget build(BuildContext context) {
-    // Mantiene vivos el coordinador de sincronización Realtime (I1) y de notificaciones (E1)
+    // Mantiene vivos el coordinador de sincronización Realtime (I1) y de notificaciones/alarmas (E1)
+    // incluso cuando el bloqueo visual con Huella / Windows Hello esté activo.
     ref.watch(realtimeSyncServiceProvider);
     ref.watch(notificationCoordinatorProvider);
+    final appLock = ref.watch(appLockProvider);
+
+    if (appLock.isLocked) {
+      return const BiometricLockOverlay();
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) {
