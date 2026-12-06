@@ -73,7 +73,7 @@ uint32_t PowerManager::getInactivityElapsedMs() const {
     return (uint32_t)(millis() - _lastActivityTime);
 }
 
-void PowerManager::enterDeepSleep() {
+void PowerManager::enterDeepSleep(uint32_t timerWakeupSeconds) {
     Serial.println(F("[POWER] Entrando en modo reposo ultra profundo (Deep Sleep)..."));
     Serial.flush();
 
@@ -87,10 +87,15 @@ void PowerManager::enterDeepSleep() {
     }
     delay(50); // Antirrebote final
 
-    // 3. Configurar despertar por hardware en el pin del botón PTT (activo en nivel bajo / LOW)
+    // 3. Configurar despertar instantáneo por botón PTT (activo en nivel bajo / LOW)
     esp_sleep_enable_ext0_wakeup((gpio_num_t)_buttonPin, 0);
 
-    // 4. Iniciar Deep Sleep (< 20 µA de consumo)
+    // 4. Si hay pantalla OLED, despertar silenciosamente cada cambio de minuto para actualizar la hora grande
+    if (timerWakeupSeconds > 0) {
+        esp_sleep_enable_timer_wakeup((uint64_t)timerWakeupSeconds * 1000000ULL);
+    }
+
+    // 5. Iniciar Deep Sleep
     esp_deep_sleep_start();
 }
 

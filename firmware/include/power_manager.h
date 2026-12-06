@@ -49,9 +49,10 @@ public:
     bool hasInactivityExpired() const;
 
     /**
-     * Configura el despertar por hardware en el pin del botón PTT y entra en Deep Sleep.
+     * Configura el despertar por hardware en el pin del botón PTT (y opcionalmente
+     * un temporizador RTC para refrescar el reloj OLED cada minuto) y entra en Deep Sleep.
      */
-    void enterDeepSleep();
+    void enterDeepSleep(uint32_t timerWakeupSeconds = 0);
 
     uint32_t getInactivityElapsedMs() const;
 

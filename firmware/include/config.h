@@ -34,6 +34,10 @@
     #define PIN_LED_STATUS      48  // LED RGB direccionable o LED estado
     #define PIN_BATTERY_ADC     1   // Lectura analógica de batería (ADC1_CH0)
 
+    // Pantalla OLED 0.96" I2C (128x64 SSD1306)
+    #define OLED_SDA_PIN        8   // Datos I2C (SDA)
+    #define OLED_SCL_PIN        9   // Reloj I2C (SCL)
+
 #else
     // -------------------------------------------------------------------------
     // Configuración por defecto: ESP32 Clásico (WROOM-32 / DevKit v1)
@@ -53,7 +57,22 @@
     #define PIN_LED_STATUS      2   // LED azul incorporado en placa
     #define PIN_BATTERY_ADC     34  // Entrada ADC para batería (solo lectura / sin pullup)
 
+    // Pantalla OLED 0.96" I2C (128x64 SSD1306) - Nota: Usamos D19 para SCL porque D22 es del amplificador
+    #define OLED_SDA_PIN        21  // Datos I2C (SDA -> Pin D21)
+    #define OLED_SCL_PIN        19  // Reloj I2C (SCL -> Pin D19)
+
 #endif
+
+// Parámetros de Pantalla OLED y Zona Horaria (Ecuador UTC-5)
+#define OLED_SCREEN_WIDTH       128
+#define OLED_SCREEN_HEIGHT      64
+#define OLED_I2C_ADDRESS        0x3C    // Impreso en placa GME12864: 0x3C
+#define TIMEZONE_POSIX          "ECT5"  // Hora de Ecuador (Guayaquil UTC-5)
+#define NTP_SERVER_PRIMARY      "pool.ntp.org"
+#define NTP_SERVER_SECONDARY    "time.google.com"
+
+// Modo de confirmación auditiva (0 = Opción 1: Tonos musicales rápidos, 1 = Voz TTS)
+#define ENABLE_VOICE_TTS        0
 
 // =============================================================================
 // 2. CONFIGURACIÓN DE AUDIO I2S
@@ -89,11 +108,11 @@
 // =============================================================================
 // Credenciales Wi-Fi por defecto (pueden sobreescribirse mediante NVS)
 #ifndef WIFI_DEFAULT_SSID
-#define WIFI_DEFAULT_SSID       "MI_RED_WIFI"
+#define WIFI_DEFAULT_SSID       "NETLIFE-gyervpilozom1"
 #endif
 
 #ifndef WIFI_DEFAULT_PASS
-#define WIFI_DEFAULT_PASS       "MI_CONTRASENA"
+#define WIFI_DEFAULT_PASS       "Ros@marosendo12"
 #endif
 
 // Gateway / Companion Endpoint de Life-OS
