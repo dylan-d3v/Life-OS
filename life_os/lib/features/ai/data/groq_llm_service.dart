@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
+import '../domain/api_usage_models.dart';
 import '../domain/kev_action.dart';
 import '../domain/kev_tool_definitions.dart';
 import 'kev_llm_service.dart';
@@ -13,6 +14,7 @@ class GroqLlmService implements KevLlmService {
   final http.Client _client;
   final String? _apiKeyOverride;
   final String model;
+  final void Function(ApiPostUsageEvent event)? onUsageRecorded;
 
   static const String _defaultEndpoint =
       'https://api.groq.com/openai/v1/chat/completions';
@@ -25,6 +27,7 @@ class GroqLlmService implements KevLlmService {
     http.Client? client,
     String? apiKey,
     this.model = _defaultModel,
+    this.onUsageRecorded,
   })  : _client = client ?? http.Client(),
         _apiKeyOverride = apiKey;
 
@@ -100,6 +103,20 @@ class GroqLlmService implements KevLlmService {
       }
 
       final json = jsonDecode(response.body) as Map<String, dynamic>;
+
+      if (onUsageRecorded != null) {
+        try {
+          final usageEvent = ApiPostUsageEvent.fromHttpJson(
+            provider: 'Groq Cloud',
+            model: model,
+            responseJson: json,
+            fallbackPromptText: '$systemPrompt\n$cleanInput',
+            fallbackResponseText: response.body,
+          );
+          onUsageRecorded!(usageEvent);
+        } catch (_) {}
+      }
+
       final choices = json['choices'] as List<dynamic>?;
       if (choices == null || choices.isEmpty) {
         return const UnknownAction(

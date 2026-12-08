@@ -7,6 +7,7 @@ import '../../../core/auth/biometric_auth_service.dart';
 import '../../../core/notifications/android_system_bridge.dart';
 import '../../../core/notifications/notification_service.dart';
 import '../../../core/sync/realtime_sync_service.dart';
+import '../../ai/data/api_usage_tracker_service.dart';
 import '../../ai/presentation/kev_command_bar_controller.dart';
 import '../../ai/presentation/kev_command_bar_dialog.dart';
 import '../../auth/presentation/biometric_lock_overlay.dart';
@@ -131,6 +132,7 @@ class _AdaptiveScaffoldState extends ConsumerState<AdaptiveScaffold>
     ref.read(appLockProvider.notifier).handleLifecycleChange(state);
     if (state == AppLifecycleState.resumed) {
       AndroidSystemBridge.instance.consumePendingExternalActions().ignore();
+      ref.read(apiUsageProvider.notifier).syncWithCloud().ignore();
     }
   }
 

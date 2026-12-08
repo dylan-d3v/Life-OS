@@ -7,6 +7,7 @@ import '../../finance/presentation/finance_provider.dart';
 import '../../notes/presentation/notes_provider.dart';
 import '../../projects/presentation/projects_provider.dart';
 import '../../tasks/presentation/tasks_provider.dart';
+import '../data/api_usage_tracker_service.dart';
 import '../data/daily_briefing_service.dart';
 import '../data/gemini_llm_service.dart';
 import '../data/groq_llm_service.dart';
@@ -34,7 +35,12 @@ final kevLlmServiceProvider = Provider<KevLlmService>((ref) {
       geminiKey.isNotEmpty &&
       geminiKey != 'your-gemini-api-key-here') {
     debugPrint('✨ [Kev AI] Conectado a Google Gemini API');
-    return GeminiLlmService(apiKey: geminiKey);
+    return GeminiLlmService(
+      apiKey: geminiKey,
+      onUsageRecorded: (event) {
+        ref.read(apiUsageProvider.notifier).recordPostUsage(event);
+      },
+    );
   }
 
   // 2. Groq Cloud (LLaMA 3.3)
@@ -49,7 +55,12 @@ final kevLlmServiceProvider = Provider<KevLlmService>((ref) {
       groqKey.isNotEmpty &&
       groqKey != 'your-groq-api-key-here') {
     debugPrint('🚀 [Kev AI] Conectado a Groq Cloud API (LLaMA 3.3 70B)');
-    return GroqLlmService(apiKey: groqKey);
+    return GroqLlmService(
+      apiKey: groqKey,
+      onUsageRecorded: (event) {
+        ref.read(apiUsageProvider.notifier).recordPostUsage(event);
+      },
+    );
   }
 
   // 3. Mock Local

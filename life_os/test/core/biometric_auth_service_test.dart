@@ -96,7 +96,7 @@ void main() {
 
       // 3. Si la huella es rechazada o cancelada, NO entrega las credenciales
       adapter.shouldAuthenticate = false;
-      expect(
+      await expectLater(
         () => bioService.authenticateAndRetrieveCredentials(),
         throwsA(isA<BiometricCancelledException>()),
       );

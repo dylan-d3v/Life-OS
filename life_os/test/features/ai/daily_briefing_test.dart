@@ -234,6 +234,11 @@ void main() {
 
       // Verificamos texto de resumen
       expect(find.text('📋 Resumen: 1 tarea pendiente y 1 evento hoy.'), findsOneWidget);
+
+      // Verificamos bloque de "Gasto de la API:" integrado justo debajo del resumen diario
+      expect(find.byKey(const Key('api_usage_inline_section')), findsOneWidget);
+      expect(find.text('Gasto de la API:'), findsOneWidget);
+      expect(find.byKey(const Key('api_usage_total_cents_text')), findsOneWidget);
     });
 
     testWidgets('muestra mensaje de advertencia si la bóveda está bloqueada', (tester) async {

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import '../../data/api_usage_tracker_service.dart';
 import '../ai_providers.dart';
 import '../kev_command_bar_dialog.dart';
+import 'api_usage_inline_section.dart';
 
 /// Tarjeta visual del Briefing Diario Inteligente de Kev.
 ///
@@ -129,7 +131,13 @@ class DailyBriefingCard extends ConsumerWidget {
                               size: 18,
                               color: Color(0xFF94A3B8),
                             ),
-                            onPressed: () => ref.refresh(dailyBriefingProvider),
+                            onPressed: () {
+                              ref.invalidate(dailyBriefingProvider);
+                              ref
+                                  .read(apiUsageProvider.notifier)
+                                  .syncWithCloud()
+                                  .ignore();
+                            },
                           ),
                           if (!isCompact) ...[
                             const SizedBox(width: 6),
@@ -220,6 +228,7 @@ class DailyBriefingCard extends ConsumerWidget {
 
                 // Resumen narrativo
                 Container(
+                  width: double.infinity,
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: const Color(0xFF0F172A),
@@ -235,6 +244,11 @@ class DailyBriefingCard extends ConsumerWidget {
                     ),
                   ),
                 ),
+
+                const SizedBox(height: 10),
+
+                // Monitor en vivo de Gasto de la API en centavos (Celular + Laptop)
+                const ApiUsageInlineSection(),
               ],
             ],
           );

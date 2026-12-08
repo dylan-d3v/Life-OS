@@ -1,62 +1,131 @@
-# Life-OS
-Contexto Maestro: 
-Proyecto "Life OS &amp; Asistente IA" Visión General del Proyecto El objetivo principal es construir un ecosistema integral de productividad personal (un "Life OS" o Segundo Cerebro) que combine una aplicación de software central con un dispositivo de hardware satélite. El sistema permitirá gestionar tareas, notas, calendario, finanzas y proyectos a largo plazo. Además, interactuará con un asistente de IA de bolsillo (hardware) capaz de crear, leer, editar y eliminar información mediante comandos de voz.
+# Life-OS — Ecosistema de Productividad E2EE & Asistente de IA Multiplataforma
 
-Contexto Específico: Fases y Componentes
+![Flutter](https://img.shields.io/badge/Flutter-Windows_%26_Android-02569B?logo=flutter&logoColor=white)
+![Dart](https://img.shields.io/badge/Dart-3.x-0175C2?logo=dart&logoColor=white)
+![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL_%2B_RLS-3ECF8E?logo=supabase&logoColor=white)
+![Security](https://img.shields.io/badge/Seguridad-AES--256--GCM_%7C_Zero--Knowledge-critical)
+![AI](https://img.shields.io/badge/IA_Ag%C3%A9ntica-Gemini_%2B_Groq_(Tool_Calling)-8E75B2)
+![Hardware](https://img.shields.io/badge/IoT-ESP32_I2S_%2B_OLED-E7352C?logo=espressif&logoColor=white)
 
-1. El Software (Fase Software - MVP)
-
-Plataforma: Aplicación nativa para Windows, con el objetivo de ser migrada a dispositivos móviles en el futuro. Se utilizará Flutter (o .NET MAUI) como framework principal por su capacidad multiplataforma.
-
-Módulos Core:
-
-Gestor de tareas (por hacer, hechas, fechas límite).
-
-Sistema de notas de uso diario (apuntes, ideas).
-
-Calendario integrado (eventos).
-
-Gestor de finanzas (ingresos y egresos).
-
-Gestor de proyectos (vinculando notas y tareas a metas específicas).
-
-1. Arquitectura y Privacidad (El Enfoque Híbrido)
-
-El Problema: Quiero privacidad absoluta (100% local), pero mi laptop (Intel i7, 8GB RAM, sin GPU dedicada) no tiene recursos para correr IA localmente con fluidez. Además, si la base de datos es 100% local, el asistente de hardware no funcionará cuando la laptop esté apagada.
-
-La Solución: Una arquitectura Cloud-Híbrida con Cifrado de Extremo a Extremo (E2EE).
-
-Backend: Supabase o Firebase (para que esté siempre encendido y accesible para el hardware).
-
-Privacidad: La aplicación de Windows encriptará todos los datos personales de forma local antes de enviarlos a la nube. El servidor solo almacenará cadenas de texto cifradas ilegibles.
-
-1. El Hardware (Fase Hardware - Asistente de Bolsillo)
-
-Inspiración: Basado en el concepto del video de YouTube de Huy Vector ("Building a Tiny Pocket AI Assistant" - https://youtu.be/25RGnr407PM).
-
-Componentes Clave: Un microcontrolador ESP32 (ej. Adafruit HUZZAH32) con batería recargable, micrófono I2S y un pequeño altavoz.
-
-Función: Estará conectado por Wi-Fi. Graba mi voz, la envía a la nube para procesarla y recibe una respuesta de audio. Podrá gestionar mis notas y tareas sin necesidad de que mi computadora esté encendida.
-
-1. Inteligencia Artificial y Lógica Lógica (Kev / Jev)
-
-Toma de Decisiones: En lugar de un LLM conversacional que pueda "alucinar", el cerebro de las acciones utilizará la lógica de Jev / Kev (modelos de TypeSafe AI basados en Qwen, orientados a la toma de decisiones estructuradas).
-
-Flujo: El audio se pasa a texto -&gt; Kev analiza el texto para extraer la intención estructurada (ej. {"acción": "crear\_tarea", "contenido": "comprar pan"}) -&gt; Se ejecuta la acción en la base de datos (Supabase) -&gt; Un modelo de Texto-a-Voz (TTS) me confirma la acción.
-
-Implementación a corto plazo: Dado mi hardware actual, este flujo se simulará inicialmente usando una API rápida en la nube (ej. Groq). A futuro, se planea alojar el cerebro de Kev localmente en una Raspberry Pi o Mini PC dedicada.
-
-Instrucción para la IA en este cuaderno: He subido a este cuaderno varias fuentes de información (documentación de Kev/Jev, el video de referencia del ESP32, guías de Flutter y arquitectura). Por favor, revisa estas fuentes y confirma que entiendes este contexto general y específico. Una vez lo confirmes, te pediré el diseño del primer esquema de base de datos para la aplicación de Windows.
+**Life-OS** es una plataforma integral de gestión y productividad personal (*Second Brain*) diseñada bajo una arquitectura **Cloud-Híbrida con Cifrado de Extremo a Extremo (E2EE / Zero-Knowledge)**. Combina una aplicación nativa multiplataforma (**Windows Desktop y Android**), un **agente de IA orientado a acciones deterministas ("Kev")** y un **dispositivo físico de bolsillo basado en ESP32** para operar mediante comandos de voz.
 
 ---
 
-## Documentación Técnica y Fases del Software
+## Aspectos Destacados de Ingeniería
 
-Todas las especificaciones técnicas, diagramas de arquitectura y hojas de ruta de cada componente se encuentran organizadas en el directorio `docs/`:
+* **Privacidad Zero-Knowledge Real (E2EE en Cliente):** Todo contenido sensible (tareas, notas, finanzas, eventos y proyectos) se cifra localmente en el dispositivo antes de salir a la red utilizando **AES-256-GCM** con claves derivadas mediante **PBKDF2-HMAC-SHA256 (100,000 iteraciones)**. El backend en **Supabase (PostgreSQL)** aplica políticas *Row Level Security (RLS)* y solo almacena cargas cifradas ilegibles (`encrypted_data`).
+* **Agente de IA Determinista con Failover ("Kev"):** En lugar de respuestas libres propensas a alucinaciones, el motor de IA utiliza **Tool Calling fuertemente tipado** para ejecutar operaciones CRUD reales sobre los módulos del usuario. Integra **Google Gemini** y **Groq** con conmutación por error (*failover*) automática ante límites de cuota (`HTTP 429`), resolución local de entidades y contabilidad en vivo del gasto de tokens (en centavos de dólar).
+* **Experiencia Nativa Multiplataforma (Desktop & Mobile):** Construida en **Flutter** con gestión de estado reactiva en **Riverpod**, interfaz adaptativa (escritorio con barra flotante de comandos y móvil *thumb-friendly*), desbloqueo biométrico (**Huella Digital en Android y Windows Hello**), sincronización en tiempo real y notificaciones/alarmas nativas del sistema operativo.
+* **Hardware Satélite Autónomo (ESP32 Pocket Assistant):** Dispositivo físico portátil con microcontrolador **ESP32** programado en **C++ (PlatformIO)**, equipado con micrófono digital **I2S (INMP441)**, amplificador DAC **I2S (MAX98357A)**, pantalla **OLED I2C (SSD1306)**, botón físico *Push-to-Talk (PTT)* con despertar desde *Deep Sleep* y telemetría de batería LiPo, conectado a un gateway en **Python** para el pipeline `STT (Whisper) → Kev → TTS`.
 
-* **[Índice Maestro de Especificaciones](docs/INDEX.md)**
-* **[Fase 1: Arquitectura General y Cifrado E2EE](docs/01_ARQUITECTURA_Y_E2EE.md)**
-* **[Fase 2: Esquema de Base de Datos y Modelo de Persistencia](docs/02_ESQUEMA_BASE_DE_DATOS.md)**
-* **[Fase 3: Software MVP (Flutter Desktop Windows)](docs/03_FASE_SOFTWARE_MVP.md)**
-* **[Fase 4: Inteligencia Artificial y Lógica de Acciones (Kev/Jev)](docs/04_FASE_IA_Y_LOGICA_ACCIONES.md)**
-* **[Fase 5: Hardware Satélite (ESP32 Pocket Assistant)](docs/05_FASE_HARDWARE_ESP32.md)**
+---
+
+## Arquitectura del Sistema
+
+```mermaid
+flowchart LR
+    subgraph Clientes["Clientes Seguros (Cifrado Local E2EE)"]
+        WIN["App Windows Desktop\n(Flutter + Windows Hello)"]
+        AND["App Android\n(Flutter + Biometría / Alarmas)"]
+    end
+
+    subgraph Satelite["Hardware de Bolsillo (IoT)"]
+        ESP["ESP32 Pocket Assistant\n(C++ | Audio I2S | OLED | PTT)"]
+        GW["Companion Gateway\n(Python HTTP | STT / TTS)"]
+        ESP <-->|"WAV PCM 16kHz\nWi-Fi"| GW
+    end
+
+    subgraph IA["Orquestación de IA (Kev)"]
+        GEMINI["Google Gemini API\n(Tool Calling)"]
+        GROQ["Groq Cloud API\n(LLM Failover + Whisper STT)"]
+    end
+
+    subgraph Cloud["Persistencia Cloud Zero-Knowledge"]
+        SUPA[("Supabase PostgreSQL\nAuth + RLS + Realtime\n(Solo payloads AES-256-GCM)")]
+    end
+
+    WIN <-->|"Payloads Cifrados\n(Sync Realtime)"| SUPA
+    AND <-->|"Payloads Cifrados\n(Sync Realtime)"| SUPA
+    WIN -->|"Intención / Tool Calling"| GEMINI
+    AND -->|"Intención / Tool Calling"| GEMINI
+    GEMINI -.->|"Failover automático"| GROQ
+    GW -->|"Transcripción & Acción"| GROQ
+    GW <-->|"Ejecución CRUD"| SUPA
+```
+
+---
+
+## Módulos Principales
+
+| Módulo | Capacidades Implementadas |
+| :--- | :--- |
+| **Hoy (Briefing & Monitor IA)** | Resumen ejecutivo diario asistido por IA, agenda inmediata y monitor en tiempo real del consumo de tokens/costo por proveedor (`Gemini` / `Groq`). |
+| **Tareas y Horario Diario** | Gestión de pendientes con prioridades, fechas límite, rutinas recurrentes, alarmas sonoras y notificaciones insistentes hasta completar la tarea. |
+| **Notas y Segundo Cerebro** | Captura rápida de apuntes e ideas con fijado (*pinning*), filtros multidimensionales y vinculación directa con proyectos activos. |
+| **Proyectos** | Agrupación de metas a mediano/largo plazo asociando tareas y notas con indicadores visuales de progreso. |
+| **Calendario** | Visualización unificada de eventos por rango horario, eventos de día completo y entregas programadas. |
+| **Finanzas Personales** | Registro cifrado de ingresos y egresos categorizados con balance consolidado. |
+| **Asistente Kev (Voz y Texto)** | Barra de comandos global y botón flotante con micrófono para crear, consultar, reprogramar o completar registros usando lenguaje natural. |
+
+---
+
+## Stack Tecnológico
+
+* **Aplicación Multiplataforma:** Flutter, Dart 3, Riverpod, `cryptography` (AES-256-GCM, PBKDF2), `window_manager`, notificaciones nativas Android/Windows y autenticación biométrica.
+* **Backend y Base de Datos:** Supabase, PostgreSQL, Row Level Security (RLS), Triggers PL/pgSQL, Supabase Auth y Realtime WebSockets.
+* **Inteligencia Artificial:** Google Gemini API, Groq API (LLMs de baja latencia + Whisper STT), esquemas JSON de *Function/Tool Calling*, síntesis de voz (TTS).
+* **Firmware e IoT:** C++ / Arduino Framework sobre PlatformIO, ESP32 / ESP32-S3, bus digital de audio I2S con buffers DMA, pantalla OLED SSD1306 (I2C), gestión de energía RTC *Deep Sleep*, y servidor pasarela en Python.
+
+---
+
+## Estructura del Repositorio
+
+```text
+Life-OS/
+├── life_os/                         # Aplicación multiplataforma Flutter (Windows & Android)
+│   ├── lib/
+│   │   ├── core/                    # Criptografía E2EE (AES-GCM/PBKDF2), biometría, sync, notificaciones y backups
+│   │   └── features/                # Módulos por dominio: ai (Kev), auth, tasks, notes, projects, calendar, finance, settings
+│   └── test/                        # Pruebas unitarias de criptografía, biometría, briefing y rastreo de consumo API
+├── firmware/                        # Firmware C++ (PlatformIO) para el asistente físico ESP32
+│   ├── include/                     # Configuración de pines, buses I2S0/I2S1, OLED I2C y gestión energética
+│   ├── src/                         # Drivers I2S DMA, grabador/reproductor WAV, cliente STT/TTS, OLED y NVS
+│   └── tools/companion_gateway.py   # Pasarela ligera en Python para transcripción STT, puente con Kev y síntesis TTS
+├── supabase/
+│   └── migrations/                  # Esquema relacional PostgreSQL Zero-Knowledge, índices y políticas RLS
+└── .env.example                     # Plantilla de variables de entorno
+```
+
+---
+
+## Configuración y Ejecución Local
+
+### 1. Base de Datos (Supabase)
+1. Crea un proyecto en [Supabase](https://supabase.com/) y ejecuta la migración ubicada en `supabase/migrations/20261027_001_initial_schema.sql` desde el editor SQL.
+2. Copia `.env.example` a `life_os/.env` y configura tus credenciales (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`).
+
+### 2. Aplicación Flutter (Windows / Android)
+```bash
+cd life_os
+flutter pub get
+flutter test
+flutter run -d windows   # o un dispositivo Android conectado
+```
+
+### 3. Hardware Satélite ESP32 y Gateway de Voz
+```bash
+# 1. Iniciar la pasarela local de voz e IA en Python
+python firmware/tools/companion_gateway.py
+
+# 2. Compilar y cargar el firmware al ESP32 con PlatformIO
+cd firmware
+pio run -e esp32dev -t upload -t monitor
+```
+
+---
+
+## Autor
+
+**Dylan Jonael Bohórquez Arreaga**  
+Desarrollador de Software | Backend, Automatización e IA Aplicada  
+[LinkedIn](https://www.linkedin.com/in/dylanjba) • [GitHub](https://github.com/dylan-d3v)

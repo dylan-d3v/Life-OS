@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
+import '../domain/api_usage_models.dart';
 import '../domain/kev_action.dart';
 import '../domain/kev_tool_definitions.dart';
 import 'kev_llm_service.dart';
@@ -9,17 +10,15 @@ import 'kev_system_prompt.dart';
 
 /// Implementación del servicio de inferencia de Kev utilizando la API de Google Gemini
 /// (a través del endpoint compatible con OpenAI de Google AI Studio).
-///
-/// Soporta modelos como `gemini-2.0-flash` y `gemini-1.5-flash` con Function Calling nativo,
-/// ultrabaja latencia y alta precisión en español.
 class GeminiLlmService implements KevLlmService {
   final http.Client _client;
   final String? _apiKeyOverride;
   final String model;
+  final void Function(ApiPostUsageEvent event)? onUsageRecorded;
 
   static const String _defaultEndpoint =
       'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
-  static const String _defaultModel = 'gemini-3.5-flash';
+  static const String _defaultModel = 'gemini-3.6-flash';
 
   @override
   String get providerName => 'Google Gemini ($model)';
@@ -28,6 +27,7 @@ class GeminiLlmService implements KevLlmService {
     http.Client? client,
     String? apiKey,
     String? model,
+    this.onUsageRecorded,
   })  : _client = client ?? http.Client(),
         _apiKeyOverride = apiKey,
         model = model ?? _resolveModel();
@@ -126,6 +126,21 @@ class GeminiLlmService implements KevLlmService {
       }
 
       final json = jsonDecode(response.body) as Map<String, dynamic>;
+
+      // Registrar consumo exacto de tokens y centavos de este POST en tiempo real
+      if (onUsageRecorded != null) {
+        try {
+          final usageEvent = ApiPostUsageEvent.fromHttpJson(
+            provider: 'Google Gemini',
+            model: model,
+            responseJson: json,
+            fallbackPromptText: '$systemPrompt\n$cleanInput',
+            fallbackResponseText: response.body,
+          );
+          onUsageRecorded!(usageEvent);
+        } catch (_) {}
+      }
+
       final choices = json['choices'] as List<dynamic>?;
       if (choices == null || choices.isEmpty) {
         return const UnknownAction(
