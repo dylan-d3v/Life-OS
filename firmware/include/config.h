@@ -115,11 +115,11 @@
 
 // Credenciales Wi-Fi por defecto (pueden sobreescribirse en `secrets.h` o mediante NVS)
 #ifndef WIFI_DEFAULT_SSID
-#define WIFI_DEFAULT_SSID       "TU_WIFI_SSID"
+#define WIFI_DEFAULT_SSID       "MI_RED_WIFI"
 #endif
 
 #ifndef WIFI_DEFAULT_PASS
-#define WIFI_DEFAULT_PASS       "TU_WIFI_PASSWORD"
+#define WIFI_DEFAULT_PASS       "MI_CONTRASENA"
 #endif
 
 // Gateway / Companion Endpoint de Life-OS

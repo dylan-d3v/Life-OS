@@ -200,59 +200,37 @@ class AuthRepository {
       accountPassword: accountPassword,
       masterPassword: masterPwd,
       derivedKey: vault.activeKey,
-      userId: user?.id ?? vault.activeUserId,
     );
   }
 
   /// Inicia sesión en Supabase y desbloquea la bóveda E2EE al instante usando
   /// Huella Digital (Android) o Windows Hello (Windows).
-  /// Si el dispositivo está en Modo Offline (sin internet), desbloquea la sesión
-  /// local cifrada usando el `userId` vinculado para acceder a la base de datos `.db` local.
-  Future<AuthResponse?> signInWithBiometrics() async {
+  Future<AuthResponse> signInWithBiometrics() async {
+    final supabase = client;
+    if (supabase == null) {
+      throw StateError('El cliente de Supabase no está inicializado.');
+    }
+
     final bio = biometricService ?? BiometricAuthService();
     final creds = await bio.authenticateAndRetrieveCredentials();
 
+    final response = await supabase.auth.signInWithPassword(
+      email: creds.email,
+      password: creds.accountPassword,
+    );
+
     final keyBytes = base64Decode(creds.derivedKeyBase64);
     final secretKey = crypto.SecretKey(keyBytes);
-
-    final supabase = client;
-    AuthResponse? response;
-    String? resolvedUserId = creds.userId;
-
-    if (supabase != null) {
-      try {
-        response = await supabase.auth.signInWithPassword(
-          email: creds.email,
-          password: creds.accountPassword,
-        );
-        resolvedUserId = response.user?.id ?? resolvedUserId;
-      } catch (e) {
-        // Si falló por falta de internet pero tenemos el UUID vinculado de la cuenta,
-        // permitimos el acceso en Modo Offline a la base de datos local cifrada.
-        final msg = e.toString().toLowerCase();
-        final isNetworkError = msg.contains('socketexception') ||
-            msg.contains('failed host lookup') ||
-            msg.contains('clientexception') ||
-            msg.contains('timed out') ||
-            msg.contains('network');
-        if (!isNetworkError || resolvedUserId == null || resolvedUserId.isEmpty) {
-          rethrow;
-        }
-      }
-    }
 
     vault.setActiveKey(
       secretKey,
       masterPassword: creds.masterPassword,
       derivedKeyBase64: creds.derivedKeyBase64,
-      userId: resolvedUserId,
-      userEmail: creds.email,
     );
     await vault.persistSessionToKeystore(
       key: secretKey,
       masterPassword: creds.masterPassword,
       userEmail: creds.email,
-      userId: resolvedUserId,
     );
 
     return response;
