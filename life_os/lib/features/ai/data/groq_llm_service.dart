@@ -112,6 +112,7 @@ class GroqLlmService implements KevLlmService {
             responseJson: json,
             fallbackPromptText: '$systemPrompt\n$cleanInput',
             fallbackResponseText: response.body,
+            timestamp: now,
           );
           onUsageRecorded!(usageEvent);
         } catch (_) {}

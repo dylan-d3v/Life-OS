@@ -17,6 +17,8 @@ class KeyVaultService {
   SecretKey? _activeKey;
   String? _activeMasterPassword;
   String? _activeDerivedKeyBase64;
+  String? _activeUserId;
+  String? _activeUserEmail;
   bool _persistSessionEnabled = true;
   bool _restoreAttempted = false;
 
@@ -57,10 +59,18 @@ class KeyVaultService {
     SecretKey key, {
     String? masterPassword,
     String? derivedKeyBase64,
+    String? userId,
+    String? userEmail,
   }) {
     _activeKey = key;
     if (masterPassword != null) {
       _activeMasterPassword = masterPassword;
+    }
+    if (userId != null && userId.isNotEmpty) {
+      _activeUserId = userId;
+    }
+    if (userEmail != null && userEmail.isNotEmpty) {
+      _activeUserEmail = userEmail.trim().toLowerCase();
     }
     if (derivedKeyBase64 != null) {
       _activeDerivedKeyBase64 = derivedKeyBase64;
@@ -90,6 +100,12 @@ class KeyVaultService {
   /// Representación en Base64 de los 32 bytes de la clave derivada AES-256 activa.
   String? get activeDerivedKeyBase64 => _activeDerivedKeyBase64;
 
+  /// Identificador UUID del usuario autenticado (permite operar 100% en Modo Offline sin token de red).
+  String? get activeUserId => _activeUserId;
+
+  /// Correo electrónico del usuario asociado a la bóveda desbloqueada.
+  String? get activeUserEmail => _activeUserEmail;
+
   /// Indica si la persistencia de sesión/bóveda entre reinicios está activa.
   bool get persistSessionEnabled => _persistSessionEnabled;
 
@@ -99,6 +115,8 @@ class KeyVaultService {
     _activeKey = null;
     _activeMasterPassword = null;
     _activeDerivedKeyBase64 = null;
+    _activeUserId = null;
+    _activeUserEmail = null;
     if (clearPersisted) {
       clearPersistedKeystore();
     }
@@ -111,6 +129,7 @@ class KeyVaultService {
     required SecretKey key,
     String? masterPassword,
     String? userEmail,
+    String? userId,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -121,6 +140,12 @@ class KeyVaultService {
       _activeDerivedKeyBase64 = dkBase64;
       if (masterPassword != null) {
         _activeMasterPassword = masterPassword;
+      }
+      if (userId != null && userId.isNotEmpty) {
+        _activeUserId = userId;
+      }
+      if (userEmail != null && userEmail.isNotEmpty) {
+        _activeUserEmail = userEmail.trim().toLowerCase();
       }
 
       if (!_persistSessionEnabled) {
@@ -133,7 +158,8 @@ class KeyVaultService {
       final envelope = <String, dynamic>{
         'dk': dkBase64,
         'mp': masterPassword ?? _activeMasterPassword ?? '',
-        'email': (userEmail ?? '').trim().toLowerCase(),
+        'email': (userEmail ?? _activeUserEmail ?? '').trim().toLowerCase(),
+        'uid': userId ?? _activeUserId ?? '',
         'ts': DateTime.now().toUtc().toIso8601String(),
       };
 
@@ -189,8 +215,11 @@ class KeyVaultService {
       }
 
       final mp = envelope['mp'] as String?;
+      final uid = envelope['uid'] as String?;
       _activeDerivedKeyBase64 = dkBase64;
       _activeMasterPassword = (mp != null && mp.isNotEmpty) ? mp : null;
+      _activeUserId = (uid != null && uid.isNotEmpty) ? uid : null;
+      _activeUserEmail = storedEmail.isNotEmpty ? storedEmail : null;
       _activeKey = SecretKey(keyBytes);
 
       onUnlockStateChanged?.call(true);

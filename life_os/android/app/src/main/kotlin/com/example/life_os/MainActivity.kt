@@ -194,6 +194,9 @@ class MainActivity : FlutterActivity() {
                 "checkBiometricAvailability" -> {
                     result.success(checkAndroidBiometricAvailability())
                 }
+                "getAppDataDirectory" -> {
+                    result.success(filesDir.absolutePath)
+                }
                 "authenticateBiometric" -> {
                     val title = call.argument<String>("title") ?: "Verificación Biométrica"
                     val reason = call.argument<String>("reason")

@@ -8,6 +8,8 @@ import '../../projects/presentation/projects_provider.dart';
 import '../../tasks/presentation/tasks_provider.dart';
 import '../../../core/notifications/android_system_bridge.dart';
 import '../data/kev_action_dispatcher.dart';
+import '../data/mock_llm_service.dart';
+import '../domain/kev_action.dart';
 import 'ai_providers.dart';
 
 /// Elemento del historial de comandos procesados en la sesión activa.
@@ -123,12 +125,29 @@ class KevCommandBarNotifier extends Notifier<KevCommandBarState> {
 
       debugPrint('▶️ [PASO 2/4] Enviando al motor LLM: ${llmService.providerName}...');
       // 1. Interpretar lenguaje natural con LLM y Structured Tool Calling
-      final action = await llmService.parseUserIntent(query);
+      //    (con Failover Heurístico Offline automático si no hay conexión a internet)
+      var action = await llmService.parseUserIntent(query);
+      bool usedOfflineFallback = false;
+      if (action is UnknownAction && action.rawName == 'network_exception') {
+        debugPrint(
+            '   ⚠️ Sin conexión al motor LLM en la nube. Activando Motor Heurístico Local (Offline)...');
+        action = await MockLlmService().parseUserIntent(query);
+        usedOfflineFallback = true;
+      }
       debugPrint('   🎯 Acción tipada identificada: ${action.actionName}');
 
       debugPrint('▶️ [PASO 3/4] Despachando acción hacia repositorios con E2EE...');
-      // 2. Ejecutar la acción tipada con cifrado E2EE
-      final result = await dispatcher.dispatch(action);
+      // 2. Ejecutar la acción tipada con cifrado E2EE (guardado local instantáneo + Outbox)
+      var result = await dispatcher.dispatch(action);
+      if (usedOfflineFallback && result.success) {
+        result = KevExecutionResult.success(
+          userMessage:
+              '${result.userMessage} (Modo Offline • se sincronizará al reconectar)',
+          actionType: result.actionType,
+          entityId: result.entityId,
+          createdItem: result.createdItem,
+        );
+      }
       debugPrint('   ${result.success ? "✅ Éxito" : "❌ Fallo"}: "${result.userMessage}"');
 
       // 3. Si la persistencia fue exitosa, invalidar los proveedores para actualizar la UI en vivo

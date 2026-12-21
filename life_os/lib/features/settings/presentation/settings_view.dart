@@ -6,7 +6,9 @@ import '../../../core/auth/biometric_auth_service.dart';
 import '../../../core/backup/backup_service.dart';
 import '../../../core/notifications/android_system_bridge.dart';
 import '../../../core/notifications/notification_service.dart';
+import '../../../core/offline/offline_sync_engine.dart';
 import '../../../core/providers/crypto_providers.dart';
+import '../../../core/providers/supabase_providers.dart';
 import '../../ai/presentation/ai_providers.dart';
 import '../../ai/presentation/kev_command_bar_controller.dart';
 import '../../auth/presentation/auth_controller.dart';
@@ -1831,6 +1833,116 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                   ],
                 ],
               ),
+            ),
+            const SizedBox(height: 20),
+
+            // ── 5. BASE DE DATOS LOCAL (.DB) Y SINCRONIZACIÓN OFFLINE-FIRST ──
+            Builder(
+              builder: (context) {
+                final syncStatus = ref.watch(offlineSyncStatusProvider);
+                final pending = syncStatus.pendingChangesCount;
+                return Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFF334155)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            syncStatus.isOnline
+                                ? Icons.storage_rounded
+                                : Icons.cloud_off_rounded,
+                            size: 18,
+                            color: syncStatus.isOnline
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFFF59E0B),
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: Text(
+                              'Base de Datos Local (.db) y Modo Offline',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Persistencia híbrida Offline-First: todos tus proyectos, tareas, notas, eventos y finanzas se guardan cifrados con AES-256-GCM en archivos .db locales y se sincronizan automáticamente con Supabase. Si editas una misma nota sin internet en dos dispositivos, Life-OS conserva ambas creando una "(Copia en conflicto)".',
+                        style: TextStyle(
+                          color: Color(0xFF94A3B8),
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 10,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0F172A),
+                              borderRadius: BorderRadius.circular(8),
+                              border:
+                                  Border.all(color: const Color(0xFF334155)),
+                            ),
+                            child: Text(
+                              syncStatus.isSyncing
+                                  ? '🔄 Sincronizando con Supabase...'
+                                  : (syncStatus.isOnline
+                                      ? '🟢 Conectado • Cola local: $pending pendiente(s)'
+                                      : '🟠 Modo Offline • Cola local: $pending pendiente(s)'),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            key: const Key('manual_offline_sync_button'),
+                            onPressed: syncStatus.isSyncing
+                                ? null
+                                : () async {
+                                    final net =
+                                        ref.read(networkStatusServiceProvider);
+                                    final engine =
+                                        ref.read(offlineSyncEngineProvider);
+                                    final client =
+                                        ref.read(supabaseClientProvider);
+                                    final uid =
+                                        client?.auth.currentUser?.id ??
+                                            vault.activeUserId;
+                                    await net.checkConnectivityNow();
+                                    if (uid != null && uid.isNotEmpty) {
+                                      await engine.syncAll(uid);
+                                    }
+                                  },
+                            icon: const Icon(Icons.sync_rounded, size: 16),
+                            label: const Text('Sincronizar Ahora'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFF38BDF8),
+                              side: const BorderSide(color: Color(0xFF334155)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 20),
 

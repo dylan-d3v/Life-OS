@@ -491,6 +491,21 @@ try {
   // BIOMETRÍA NATIVA MULTIPLATAFORMA (HUELLA ANDROID & WINDOWS HELLO)
   // ===========================================================================
 
+  /// Obtiene la ruta privada de almacenamiento interno de la aplicación en Android (`context.filesDir`).
+  Future<String?> getAppDataDirectory() async {
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return null;
+    }
+    if (_isWindowsDesktopRuntime) {
+      return Platform.environment['LOCALAPPDATA'];
+    }
+    try {
+      return await channel.invokeMethod<String>('getAppDataDirectory');
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Consulta la disponibilidad real del sensor de Huella Digital (Android)
   /// o Windows Hello (Windows 10/11).
   Future<Map<String, dynamic>> checkBiometricAvailability() async {

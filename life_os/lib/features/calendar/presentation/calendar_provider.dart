@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/offline/offline_sync_engine.dart';
 import '../../../core/providers/crypto_providers.dart';
 import '../../../core/providers/supabase_providers.dart';
 import '../../tasks/domain/task_item.dart';
@@ -16,6 +17,8 @@ final calendarRepositoryProvider = Provider<CalendarRepository>((ref) {
     client: ref.watch(supabaseClientProvider),
     encryptionService: ref.watch(encryptionServiceProvider),
     vault: ref.watch(keyVaultServiceProvider),
+    localDb: ref.watch(localDatabaseEngineProvider),
+    syncEngine: ref.watch(offlineSyncEngineProvider),
   );
 });
 

@@ -61,17 +61,21 @@ class AuthRepository {
     final response = results[0] as AuthResponse;
     final derivedKey = results[1] as crypto.SecretKey;
     final keyBytes = await derivedKey.extractBytes();
+    final uid = response.user?.id;
 
     // Activar clave, persistir en el keystore seguro y notificar a Riverpod reactivamente
     vault.setActiveKey(
       derivedKey,
       masterPassword: masterKeyPassword,
       derivedKeyBase64: base64Encode(keyBytes),
+      userId: uid,
+      userEmail: email,
     );
     await vault.persistSessionToKeystore(
       key: derivedKey,
       masterPassword: masterKeyPassword,
       userEmail: email,
+      userId: uid,
     );
 
     return response;
@@ -104,16 +108,20 @@ class AuthRepository {
     final response = results[0] as AuthResponse;
     final derivedKey = results[1] as crypto.SecretKey;
     final keyBytes = await derivedKey.extractBytes();
+    final uid = response.user?.id;
 
     vault.setActiveKey(
       derivedKey,
       masterPassword: masterKeyPassword,
       derivedKeyBase64: base64Encode(keyBytes),
+      userId: uid,
+      userEmail: email,
     );
     await vault.persistSessionToKeystore(
       key: derivedKey,
       masterPassword: masterKeyPassword,
       userEmail: email,
+      userId: uid,
     );
 
     return response;
@@ -192,37 +200,59 @@ class AuthRepository {
       accountPassword: accountPassword,
       masterPassword: masterPwd,
       derivedKey: vault.activeKey,
+      userId: user?.id ?? vault.activeUserId,
     );
   }
 
   /// Inicia sesión en Supabase y desbloquea la bóveda E2EE al instante usando
   /// Huella Digital (Android) o Windows Hello (Windows).
-  Future<AuthResponse> signInWithBiometrics() async {
-    final supabase = client;
-    if (supabase == null) {
-      throw StateError('El cliente de Supabase no está inicializado.');
-    }
-
+  /// Si el dispositivo está en Modo Offline (sin internet), desbloquea la sesión
+  /// local cifrada usando el `userId` vinculado para acceder a la base de datos `.db` local.
+  Future<AuthResponse?> signInWithBiometrics() async {
     final bio = biometricService ?? BiometricAuthService();
     final creds = await bio.authenticateAndRetrieveCredentials();
 
-    final response = await supabase.auth.signInWithPassword(
-      email: creds.email,
-      password: creds.accountPassword,
-    );
-
     final keyBytes = base64Decode(creds.derivedKeyBase64);
     final secretKey = crypto.SecretKey(keyBytes);
+
+    final supabase = client;
+    AuthResponse? response;
+    String? resolvedUserId = creds.userId;
+
+    if (supabase != null) {
+      try {
+        response = await supabase.auth.signInWithPassword(
+          email: creds.email,
+          password: creds.accountPassword,
+        );
+        resolvedUserId = response.user?.id ?? resolvedUserId;
+      } catch (e) {
+        // Si falló por falta de internet pero tenemos el UUID vinculado de la cuenta,
+        // permitimos el acceso en Modo Offline a la base de datos local cifrada.
+        final msg = e.toString().toLowerCase();
+        final isNetworkError = msg.contains('socketexception') ||
+            msg.contains('failed host lookup') ||
+            msg.contains('clientexception') ||
+            msg.contains('timed out') ||
+            msg.contains('network');
+        if (!isNetworkError || resolvedUserId == null || resolvedUserId.isEmpty) {
+          rethrow;
+        }
+      }
+    }
 
     vault.setActiveKey(
       secretKey,
       masterPassword: creds.masterPassword,
       derivedKeyBase64: creds.derivedKeyBase64,
+      userId: resolvedUserId,
+      userEmail: creds.email,
     );
     await vault.persistSessionToKeystore(
       key: secretKey,
       masterPassword: creds.masterPassword,
       userEmail: creds.email,
+      userId: resolvedUserId,
     );
 
     return response;

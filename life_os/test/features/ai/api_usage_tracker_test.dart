@@ -81,7 +81,10 @@ void main() {
         },
       );
 
-      await gemini.parseUserIntent('Anota probar monitor de centavos');
+      await gemini.parseUserIntent(
+        'Anota probar monitor de centavos',
+        referenceDateTime: now,
+      );
 
       expect(capturedEvent, isNotNull);
       expect(capturedEvent!.model, equals('gemini-3.6-flash'));

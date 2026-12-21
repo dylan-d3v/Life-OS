@@ -98,11 +98,13 @@ class LifeOSApp extends ConsumerWidget {
           final user = authState.session?.user ??
               ref.watch(supabaseClientProvider)?.auth.currentUser;
           // Si hay usuario autenticado pero la bóveda aún no intentó restaurarse en memoria, restaurar del keystore
-          if (user != null && !vault.isUnlocked && !vault.restoreAttempted) {
-            vault.restoreSessionFromKeystore(expectedEmail: user.email);
+          if (!vault.isUnlocked && !vault.restoreAttempted) {
+            vault.restoreSessionFromKeystore(expectedEmail: user?.email);
           }
-          // El usuario solo accede si tiene sesión en Supabase y la bóveda E2EE está desbloqueada
-          if (user != null && vault.isUnlocked) {
+          // Permite acceso tanto con sesión online de Supabase como con sesión Offline verificada en la bóveda local
+          final hasIdentity = user != null ||
+              (vault.activeUserId != null && vault.activeUserId!.isNotEmpty);
+          if (hasIdentity && vault.isUnlocked) {
             return const AdaptiveScaffold();
           }
           return const AuthScreen();
@@ -110,10 +112,12 @@ class LifeOSApp extends ConsumerWidget {
         loading: () {
           final directUser =
               ref.watch(supabaseClientProvider)?.auth.currentUser;
-          if (directUser != null && !vault.isUnlocked && !vault.restoreAttempted) {
-            vault.restoreSessionFromKeystore(expectedEmail: directUser.email);
+          if (!vault.isUnlocked && !vault.restoreAttempted) {
+            vault.restoreSessionFromKeystore(expectedEmail: directUser?.email);
           }
-          if (directUser != null && vault.isUnlocked) {
+          final hasIdentity = directUser != null ||
+              (vault.activeUserId != null && vault.activeUserId!.isNotEmpty);
+          if (hasIdentity && vault.isUnlocked) {
             return const AdaptiveScaffold();
           }
           return const Scaffold(
@@ -123,7 +127,14 @@ class LifeOSApp extends ConsumerWidget {
             ),
           );
         },
-        error: (error, stack) => const AuthScreen(),
+        error: (error, stack) {
+          if (vault.isUnlocked &&
+              vault.activeUserId != null &&
+              vault.activeUserId!.isNotEmpty) {
+            return const AdaptiveScaffold();
+          }
+          return const AuthScreen();
+        },
       ),
     );
   }

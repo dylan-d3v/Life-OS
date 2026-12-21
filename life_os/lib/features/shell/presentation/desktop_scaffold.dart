@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/offline/widgets/sync_status_badge.dart';
 import 'navigation_provider.dart';
 import 'widgets/sidebar.dart';
 import '../../ai/presentation/kev_command_bar_dialog.dart';
@@ -172,31 +173,8 @@ class DesktopScaffold extends ConsumerWidget {
                               ),
                               const SizedBox(width: 12),
 
-                              // Estado de conexión
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF0F172A),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border:
-                                      Border.all(color: const Color(0xFF334155)),
-                                ),
-                                child: const Row(
-                                  children: [
-                                    Icon(Icons.cloud_done_outlined,
-                                        size: 16, color: Color(0xFF34D399)),
-                                    SizedBox(width: 8),
-                                    Text(
-                                      'Conectado a Supabase',
-                                      style: TextStyle(
-                                        color: Color(0xFF94A3B8),
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                              // Estado de conexión y sincronización Offline-First (.db + Supabase)
+                              const SyncStatusBadge(compact: false),
                             ],
                           ),
                         ],

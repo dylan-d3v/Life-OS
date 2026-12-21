@@ -106,20 +106,27 @@
 // =============================================================================
 // 4. PARÁMETROS DE RED Y SERVICIOS LIFE-OS
 // =============================================================================
-// Credenciales Wi-Fi por defecto (pueden sobreescribirse mediante NVS)
+// Carga credenciales locales privadas si existe `secrets.h` (ignorado por Git)
+#if defined(__has_include)
+  #if __has_include("secrets.h")
+    #include "secrets.h"
+  #endif
+#endif
+
+// Credenciales Wi-Fi por defecto (pueden sobreescribirse en `secrets.h` o mediante NVS)
 #ifndef WIFI_DEFAULT_SSID
-#define WIFI_DEFAULT_SSID       "MI_RED_WIFI"
+#define WIFI_DEFAULT_SSID       "TU_WIFI_SSID"
 #endif
 
 #ifndef WIFI_DEFAULT_PASS
-#define WIFI_DEFAULT_PASS       "MI_CONTRASENA"
+#define WIFI_DEFAULT_PASS       "TU_WIFI_PASSWORD"
 #endif
 
 // Gateway / Companion Endpoint de Life-OS
 // En desarrollo local apunta a la IP de la PC (detectada automáticamente por companion_gateway.py)
 // En producción apunta a la Edge Function HTTPS de Supabase
 #ifndef LIFE_OS_GATEWAY_URL
-#define LIFE_OS_GATEWAY_URL     "http://192.168.100.11:8080/api/assistant"
+#define LIFE_OS_GATEWAY_URL     "http://192.168.1.100:8080/api/assistant"
 #endif
 
 #define LIFE_OS_DEVICE_ID       "pocket-assistant-01"

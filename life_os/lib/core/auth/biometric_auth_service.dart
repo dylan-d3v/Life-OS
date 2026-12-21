@@ -38,12 +38,14 @@ class BiometricEnrolledCredentials {
   final String accountPassword;
   final String masterPassword;
   final String derivedKeyBase64;
+  final String? userId;
 
   const BiometricEnrolledCredentials({
     required this.email,
     required this.accountPassword,
     required this.masterPassword,
     required this.derivedKeyBase64,
+    this.userId,
   });
 }
 
@@ -164,6 +166,7 @@ class BiometricAuthService {
     required String accountPassword,
     required String masterPassword,
     required SecretKey derivedKey,
+    String? userId,
   }) async {
     final cleanEmail = email.trim().toLowerCase();
     if (cleanEmail.isEmpty ||
@@ -208,6 +211,7 @@ class BiometricAuthService {
       'account_password': accountPassword,
       'master_password': masterPassword,
       'dk': dkBase64,
+      if (userId != null && userId.isNotEmpty) 'uid': userId,
       'linked_at': DateTime.now().toUtc().toIso8601String(),
     };
 
@@ -260,6 +264,7 @@ class BiometricAuthService {
     final accountPassword = envelope['account_password'] as String? ?? '';
     final masterPassword = envelope['master_password'] as String? ?? '';
     final dkBase64 = envelope['dk'] as String? ?? '';
+    final uid = envelope['uid'] as String?;
 
     if (email.isEmpty || accountPassword.isEmpty || dkBase64.isEmpty) {
       throw StateError('Credenciales biométricas incompletas. Vuelve a vincularlas en Ajustes.');
@@ -270,6 +275,7 @@ class BiometricAuthService {
       accountPassword: accountPassword,
       masterPassword: masterPassword,
       derivedKeyBase64: dkBase64,
+      userId: (uid != null && uid.isNotEmpty) ? uid : null,
     );
   }
 

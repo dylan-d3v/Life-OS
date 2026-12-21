@@ -9,6 +9,7 @@ import '../../features/notes/presentation/notes_provider.dart';
 import '../../features/projects/presentation/projects_provider.dart';
 import '../../features/tasks/presentation/tasks_provider.dart';
 import '../crypto/crypto.dart';
+import '../offline/offline_sync_engine.dart';
 import '../providers/crypto_providers.dart';
 import '../providers/supabase_providers.dart';
 
@@ -167,43 +168,77 @@ class RealtimeSyncService {
   }
 }
 
-/// Proveedor global que conecta [RealtimeSyncService] con los 5 proveedores
-/// de entidades y el Briefing Diario de Life-OS.
+/// Proveedor global que conecta [RealtimeSyncService] y [OfflineSyncEngine]
+/// con los 5 proveedores de entidades y el Briefing Diario de Life-OS.
 final realtimeSyncServiceProvider = Provider<RealtimeSyncService>((ref) {
   final client = ref.watch(supabaseClientProvider);
   final vault = ref.watch(keyVaultServiceProvider);
+  final syncEngine = ref.watch(offlineSyncEngineProvider);
+
+  void invalidateUiForTable(String table) {
+    switch (table) {
+      case 'tasks':
+        ref.invalidate(taskListProvider);
+        ref.invalidate(dailyBriefingProvider);
+        break;
+      case 'notes':
+        ref.invalidate(noteListProvider);
+        break;
+      case 'finance_transactions':
+        ref.invalidate(financeTransactionListProvider);
+        ref.invalidate(dailyBriefingProvider);
+        break;
+      case 'calendar_events':
+        ref.invalidate(calendarEventListProvider);
+        ref.invalidate(dailyBriefingProvider);
+        break;
+      case 'projects':
+        ref.invalidate(projectListProvider);
+        break;
+    }
+  }
+
+  final mergedSub = syncEngine.onTablesMergedStream.listen((tables) {
+    for (final table in tables) {
+      invalidateUiForTable(table);
+    }
+  });
 
   final service = RealtimeSyncService(
     client: client,
     vault: vault,
     onInvalidateTable: (table) {
-      switch (table) {
-        case 'tasks':
-          ref.invalidate(taskListProvider);
-          ref.invalidate(dailyBriefingProvider);
-          break;
-        case 'notes':
-          ref.invalidate(noteListProvider);
-          break;
-        case 'finance_transactions':
-          ref.invalidate(financeTransactionListProvider);
-          ref.invalidate(dailyBriefingProvider);
-          break;
-        case 'calendar_events':
-          ref.invalidate(calendarEventListProvider);
-          ref.invalidate(dailyBriefingProvider);
-          break;
-        case 'projects':
-          ref.invalidate(projectListProvider);
-          break;
+      final uid = client?.auth.currentUser?.id ?? vault.activeUserId;
+      if (uid != null && uid.isNotEmpty) {
+        syncEngine
+            .pullTable(
+              userId: uid,
+              table: table,
+              notifyListeners: false,
+            )
+            .then((changed) {
+          if (changed) {
+            invalidateUiForTable(table);
+          }
+          syncEngine.flushOutbox(uid).ignore();
+        }).catchError((_) {});
+      } else {
+        invalidateUiForTable(table);
       }
     },
   );
 
   if (vault.isUnlocked) {
     service.startSubscription();
+    final uid = client?.auth.currentUser?.id ?? vault.activeUserId;
+    if (uid != null && uid.isNotEmpty) {
+      syncEngine.syncAll(uid).ignore();
+    }
   }
 
-  ref.onDispose(service.dispose);
+  ref.onDispose(() {
+    mergedSub.cancel();
+    service.dispose();
+  });
   return service;
 });

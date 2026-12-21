@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/offline/widgets/sync_status_badge.dart';
 import '../../ai/presentation/kev_command_bar_dialog.dart';
 import '../../ai/presentation/today_briefing_view.dart';
 import '../../calendar/presentation/calendar_view.dart';
@@ -84,33 +85,9 @@ class MobileScaffold extends ConsumerWidget {
               ),
             ],
           ),
-          actions: [
-            // Indicador de Sincronización E2EE
-            Container(
-              margin: const EdgeInsets.only(right: 14),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFF334155)),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.shield_outlined,
-                      size: 13, color: Color(0xFF34D399)),
-                  SizedBox(width: 5),
-                  Text(
-                    'E2EE',
-                    style: TextStyle(
-                      color: Color(0xFF94A3B8),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          actions: const [
+            // Indicador interactivo de Sincronización Offline-First + E2EE
+            SyncStatusBadge(compact: true),
           ],
         ),
       ),

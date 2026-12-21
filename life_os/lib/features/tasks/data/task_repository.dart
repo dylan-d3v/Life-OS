@@ -1,17 +1,21 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/crypto/crypto.dart';
+import '../../../core/offline/local_database_engine.dart';
+import '../../../core/offline/offline_sync_engine.dart';
+import '../../../core/offline/uuid_generator.dart';
 import '../domain/task_item.dart';
 
-/// Repositorio que gestiona la persistencia de tareas en Supabase
-/// aplicando cifrado E2EE a los campos sensibles (título, notas)
-/// antes de enviarlos al servidor.
+/// Repositorio que gestiona la persistencia de tareas con cifrado E2EE
+/// y soporte Offline-First bidireccional (`tasks.db` + `sync_outbox.db`).
 ///
 /// Los metadatos operativos (status, priority, due_date) se almacenan
-/// en claro para permitir filtrado y ordenamiento en el backend.
+/// en claro para permitir filtrado y ordenamiento.
 class TaskRepository {
   final SupabaseClient? client;
   final EncryptionService encryptionService;
   final KeyVaultService vault;
+  final LocalDatabaseEngine? localDb;
+  final OfflineSyncEngine? syncEngine;
 
   static const _table = 'tasks';
 
@@ -19,9 +23,14 @@ class TaskRepository {
     this.client,
     required this.encryptionService,
     required this.vault,
+    this.localDb,
+    this.syncEngine,
   });
 
-  /// Crea una nueva tarea cifrando los campos sensibles y enviándola a Supabase.
+  bool get _isOfflineFirst => localDb != null && syncEngine != null;
+
+  /// Crea una nueva tarea cifrando los campos sensibles localmente (Offline-First)
+  /// y sincronizándola con Supabase.
   Future<TaskItem> createTask({
     required String title,
     String notes = '',
@@ -36,7 +45,6 @@ class TaskRepository {
     bool repeatIfPending = false,
     int repeatIntervalMinutes = 15,
   }) async {
-    final supabase = _requireClient();
     final userId = _requireUserId();
     final now = DateTime.now();
 
@@ -65,7 +73,34 @@ class TaskRepository {
       vault.activeKey,
     );
 
-    // 2. Construir fila con ciphertext + metadatos en claro
+    if (_isOfflineFirst) {
+      final nowIso = now.toUtc().toIso8601String();
+      final row = <String, dynamic>{
+        'id': UuidV4Generator.generate(),
+        'user_id': userId,
+        'encrypted_data': payload.serialize(),
+        'status': TaskStatus.todo.value,
+        'priority': priority,
+        'due_date': dueDate?.toIso8601String(),
+        'project_id': projectId,
+        'created_at': nowIso,
+        'updated_at': nowIso,
+        'deleted_at': null,
+      };
+
+      await syncEngine!.saveLocalAndEnqueue(
+        userId: userId,
+        table: _table,
+        row: row,
+      );
+
+      return TaskItem.fromDecryptedMap(
+        row: row,
+        decryptedFields: sensitiveData,
+      );
+    }
+
+    final supabase = _requireClient();
     final row = <String, dynamic>{
       'user_id': userId,
       'encrypted_data': payload.serialize(),
@@ -75,7 +110,6 @@ class TaskRepository {
       'project_id': ?projectId,
     };
 
-    // 3. Insertar y obtener la fila completa de vuelta
     final response = await supabase
         .from(_table)
         .insert(row)
@@ -91,14 +125,43 @@ class TaskRepository {
   /// Obtiene todas las tareas activas (no eliminadas) del usuario autenticado,
   /// descifrando los campos sensibles localmente.
   Future<List<TaskItem>> fetchTasks() async {
-    final supabase = _requireClient();
+    List<Map<String, dynamic>> rows;
 
-    // RLS filtra automáticamente por user_id
-    final rows = await supabase
-        .from(_table)
-        .select()
-        .isFilter('deleted_at', null)
-        .order('created_at', ascending: false);
+    if (_isOfflineFirst) {
+      final userId = _requireUserId();
+      final hydrated = await localDb!.isTableHydrated(
+        userId: userId,
+        table: _table,
+      );
+      if (!hydrated) {
+        try {
+          await syncEngine!.pullTable(userId: userId, table: _table);
+        } catch (_) {}
+      } else {
+        syncEngine!
+            .pullTable(
+              userId: userId,
+              table: _table,
+              notifyListeners: true,
+            )
+            .ignore();
+      }
+
+      rows = await localDb!.getActiveRows(userId: userId, table: _table);
+      rows.sort((a, b) {
+        final aCreated = a['created_at']?.toString() ?? '';
+        final bCreated = b['created_at']?.toString() ?? '';
+        return bCreated.compareTo(aCreated);
+      });
+    } else {
+      final supabase = _requireClient();
+      final res = await supabase
+          .from(_table)
+          .select()
+          .isFilter('deleted_at', null)
+          .order('created_at', ascending: false);
+      rows = res.map((r) => Map<String, dynamic>.from(r)).toList();
+    }
 
     final tasks = <TaskItem>[];
     Object? lastDecryptError;
@@ -128,24 +191,53 @@ class TaskRepository {
     return tasks;
   }
 
-  /// Actualiza los campos de una tarea existente.
-  /// Si [title] o [notes] cambian, se re-cifra `encrypted_data`.
+  /// Actualiza los campos de una tarea existente re-cifrando `encrypted_data`.
   Future<void> updateTask(TaskItem task) async {
-    final supabase = _requireClient();
-
-    // Re-cifrar campos sensibles con la clave activa
     final sensitiveData = task.toEncryptedFieldsMap();
     final payload = await encryptionService.encryptJson(
       sensitiveData,
       vault.activeKey,
     );
+    final nowIso = DateTime.now().toUtc().toIso8601String();
 
+    if (_isOfflineFirst) {
+      final userId = _requireUserId();
+      final existing = await localDb!.getRowById(
+        userId: userId,
+        table: _table,
+        id: task.id,
+      );
+      final row = <String, dynamic>{
+        ...?existing,
+        'id': task.id,
+        'user_id': existing?['user_id'] ?? userId,
+        'encrypted_data': payload.serialize(),
+        'status': task.status.value,
+        'priority': task.priority,
+        'due_date': task.dueDate?.toIso8601String(),
+        'project_id': task.projectId,
+        'created_at':
+            existing?['created_at'] ?? task.createdAt.toUtc().toIso8601String(),
+        'updated_at': nowIso,
+        'deleted_at': null,
+      };
+
+      await syncEngine!.saveLocalAndEnqueue(
+        userId: userId,
+        table: _table,
+        row: row,
+      );
+      return;
+    }
+
+    final supabase = _requireClient();
     final updates = <String, dynamic>{
       'encrypted_data': payload.serialize(),
       'status': task.status.value,
       'priority': task.priority,
       'due_date': task.dueDate?.toIso8601String(),
       'project_id': task.projectId,
+      'updated_at': nowIso,
     };
 
     await supabase.from(_table).update(updates).eq('id', task.id);
@@ -153,19 +245,65 @@ class TaskRepository {
 
   /// Cambia el estado de una tarea sin necesidad de re-cifrar datos sensibles.
   Future<void> updateStatus(String taskId, TaskStatus newStatus) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    if (_isOfflineFirst) {
+      final userId = _requireUserId();
+      final existing = await localDb!.getRowById(
+        userId: userId,
+        table: _table,
+        id: taskId,
+      );
+      if (existing != null) {
+        await syncEngine!.saveLocalAndEnqueue(
+          userId: userId,
+          table: _table,
+          row: {
+            ...existing,
+            'status': newStatus.value,
+            'updated_at': nowIso,
+          },
+        );
+        return;
+      }
+    }
+
     final supabase = _requireClient();
     await supabase
         .from(_table)
-        .update({'status': newStatus.value})
+        .update({'status': newStatus.value, 'updated_at': nowIso})
         .eq('id', taskId);
   }
 
   /// Elimina una tarea de forma suave (soft delete) estableciendo `deleted_at`.
   Future<void> softDeleteTask(String taskId) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    if (_isOfflineFirst) {
+      final userId = _requireUserId();
+      final existing = await localDb!.getRowById(
+        userId: userId,
+        table: _table,
+        id: taskId,
+      );
+      if (existing != null) {
+        await syncEngine!.saveLocalAndEnqueue(
+          userId: userId,
+          table: _table,
+          row: {
+            ...existing,
+            'deleted_at': nowIso,
+            'updated_at': nowIso,
+          },
+        );
+        return;
+      }
+    }
+
     final supabase = _requireClient();
     await supabase
         .from(_table)
-        .update({'deleted_at': DateTime.now().toUtc().toIso8601String()})
+        .update({'deleted_at': nowIso, 'updated_at': nowIso})
         .eq('id', taskId);
   }
 
@@ -182,11 +320,10 @@ class TaskRepository {
   }
 
   String _requireUserId() {
-    final user = client?.auth.currentUser;
-    if (user == null) {
+    final uid = client?.auth.currentUser?.id ?? vault.activeUserId;
+    if (uid == null || uid.isEmpty) {
       throw StateError('No hay usuario autenticado.');
     }
-    return user.id;
+    return uid;
   }
 }
-

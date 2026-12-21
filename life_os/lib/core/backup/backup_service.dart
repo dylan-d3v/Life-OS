@@ -14,6 +14,7 @@ import '../../features/projects/presentation/projects_provider.dart';
 import '../../features/tasks/domain/task_item.dart';
 import '../../features/tasks/presentation/tasks_provider.dart';
 import '../crypto/crypto.dart';
+import '../offline/offline_sync_engine.dart';
 import '../providers/crypto_providers.dart';
 import '../providers/supabase_providers.dart';
 
@@ -85,11 +86,13 @@ class BackupService {
   final SupabaseClient? client;
   final EncryptionService encryptionService;
   final KeyVaultService vault;
+  final OfflineSyncEngine? syncEngine;
 
   BackupService({
     this.client,
     required this.encryptionService,
     required this.vault,
+    this.syncEngine,
   });
 
   /// Calcula el hash SHA-256 en hexadecimal de una cadena UTF-8.
@@ -381,8 +384,8 @@ class BackupService {
     );
 
     final supabase = client;
-    final userId = supabase?.auth.currentUser?.id;
-    if (supabase == null || userId == null) {
+    final userId = supabase?.auth.currentUser?.id ?? vault.activeUserId;
+    if (userId == null || (supabase == null && syncEngine == null)) {
       return mergeResult.summary;
     }
 
@@ -391,19 +394,33 @@ class BackupService {
       for (final p in mergeResult.mergedBundle.projects) p.id,
     };
 
+    Future<void> persistRow(String table, Map<String, dynamic> row) async {
+      if (syncEngine != null) {
+        await syncEngine!.saveLocalAndEnqueue(
+          userId: userId,
+          table: table,
+          row: row,
+          triggerImmediateFlush: false,
+        );
+      } else if (supabase != null) {
+        await supabase.from(table).upsert(row);
+      }
+    }
+
     // 1. Upsert Proyectos primero (para respetar FK project_id en tareas y notas)
     for (final p in incoming.projects) {
       final payload = await encryptionService.encryptJson(
         p.toEncryptedFieldsMap(),
         activeKey,
       );
-      await supabase.from('projects').upsert({
+      await persistRow('projects', {
         'id': p.id,
         'user_id': userId,
         'status': p.status.value,
         'encrypted_data': payload.serialize(),
         'created_at': p.createdAt.toUtc().toIso8601String(),
         'updated_at': p.updatedAt.toUtc().toIso8601String(),
+        'deleted_at': null,
       });
     }
 
@@ -417,7 +434,7 @@ class BackupService {
           (t.projectId != null && validProjectIds.contains(t.projectId))
               ? t.projectId
               : null;
-      await supabase.from('tasks').upsert({
+      await persistRow('tasks', {
         'id': t.id,
         'user_id': userId,
         'project_id': safeProjectId,
@@ -427,6 +444,7 @@ class BackupService {
         'encrypted_data': payload.serialize(),
         'created_at': t.createdAt.toUtc().toIso8601String(),
         'updated_at': t.updatedAt.toUtc().toIso8601String(),
+        'deleted_at': null,
       });
     }
 
@@ -440,7 +458,7 @@ class BackupService {
           (n.projectId != null && validProjectIds.contains(n.projectId))
               ? n.projectId
               : null;
-      await supabase.from('notes').upsert({
+      await persistRow('notes', {
         'id': n.id,
         'user_id': userId,
         'project_id': safeProjectId,
@@ -448,6 +466,7 @@ class BackupService {
         'encrypted_data': payload.serialize(),
         'created_at': n.createdAt.toUtc().toIso8601String(),
         'updated_at': n.updatedAt.toUtc().toIso8601String(),
+        'deleted_at': null,
       });
     }
 
@@ -457,7 +476,7 @@ class BackupService {
         e.toEncryptedFieldsMap(),
         activeKey,
       );
-      await supabase.from('calendar_events').upsert({
+      await persistRow('calendar_events', {
         'id': e.id,
         'user_id': userId,
         'start_time': e.startTime.toUtc().toIso8601String(),
@@ -466,6 +485,7 @@ class BackupService {
         'encrypted_data': payload.serialize(),
         'created_at': e.createdAt.toUtc().toIso8601String(),
         'updated_at': e.updatedAt.toUtc().toIso8601String(),
+        'deleted_at': null,
       });
     }
 
@@ -475,7 +495,7 @@ class BackupService {
         f.toEncryptedFieldsMap(),
         activeKey,
       );
-      await supabase.from('finance_transactions').upsert({
+      await persistRow('finance_transactions', {
         'id': f.id,
         'user_id': userId,
         'type': f.type.value,
@@ -483,7 +503,12 @@ class BackupService {
         'encrypted_data': payload.serialize(),
         'created_at': f.createdAt.toUtc().toIso8601String(),
         'updated_at': f.updatedAt.toUtc().toIso8601String(),
+        'deleted_at': null,
       });
+    }
+
+    if (syncEngine != null) {
+      syncEngine!.flushOutbox(userId).ignore();
     }
 
     return mergeResult.summary;
@@ -668,6 +693,7 @@ final backupServiceProvider = Provider<BackupService>((ref) {
     client: ref.watch(supabaseClientProvider),
     encryptionService: ref.watch(encryptionServiceProvider),
     vault: ref.watch(keyVaultServiceProvider),
+    syncEngine: ref.watch(offlineSyncEngineProvider),
   );
 });
 
