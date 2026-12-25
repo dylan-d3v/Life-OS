@@ -93,6 +93,10 @@
 #define AUDIO_MAX_RECORD_SECS   15      // Límite de seguridad: 15 segundos máx por comando
 #define AUDIO_BUFFER_SIZE_BYTES (AUDIO_SAMPLE_RATE * (AUDIO_BITS_PER_SAMPLE / 8) * AUDIO_MAX_RECORD_SECS)
 
+// Modo compacto para ESP32 clásico sin PSRAM (8 kHz, 8-bit PCM = 8 KB/s -> 4x más tiempo de grabación)
+#define AUDIO_COMPACT_SAMPLE_RATE     8000
+#define AUDIO_COMPACT_BITS_PER_SAMPLE 8
+
 // =============================================================================
 // 3. PARÁMETROS DEL SISTEMA Y GESTIÓN DE ENERGÍA
 // =============================================================================
@@ -127,6 +131,10 @@
 // En producción apunta a la Edge Function HTTPS de Supabase
 #ifndef LIFE_OS_GATEWAY_URL
 #define LIFE_OS_GATEWAY_URL     "http://192.168.1.100:8080/api/assistant"
+#endif
+
+#ifndef GROQ_DEFAULT_API_KEY
+#define GROQ_DEFAULT_API_KEY    ""
 #endif
 
 #define LIFE_OS_DEVICE_ID       "pocket-assistant-01"

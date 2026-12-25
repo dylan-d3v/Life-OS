@@ -222,17 +222,19 @@ void processVoiceCommand() {
     }
 
     Serial.printf("[PIPELINE 2/3] Texto reconocido: \"%s\"\n", transcription.c_str());
-    oledDisplay.showProcessingScreen("Consultando a Kev...");
+    String heardPreview = "\"" + transcription + "\"";
+    oledDisplay.showProcessingScreen(heardPreview.c_str());
 
     // PASO 2: Despacho de Intención a Kev (TypeSafe AI Engine)
     KevResponse kevResponse;
     bool kevOk = kevBridge.sendTextCommand(transcription, kevResponse);
 
     if (!kevOk || !kevResponse.success) {
-        Serial.printf("[PIPELINE] Falló procesamiento en Kev: %s\n", kevBridge.getLastError().c_str());
-        audioPlayer.playTone(SystemTone::ERROR_TONE);
-        oledDisplay.showResultScreen(false, "Error al procesar orden con Kev.");
-        delay(2200);
+        Serial.printf("[PIPELINE] Gateway Kev no disponible (%s). Mostrando transcripción en OLED.\n",
+                      kevBridge.getLastError().c_str());
+        audioPlayer.playTone(SystemTone::SUCCESS);
+        oledDisplay.showResultScreen(true, "Oido: " + transcription);
+        delay(3500);
         oledDisplay.showReadyScreen();
         digitalWrite(PIN_LED_STATUS, LOW);
         powerManager.resetInactivityTimer();

@@ -67,11 +67,16 @@ public:
     size_t getWavSize() const { return _currentWavSize; }
     size_t getRawAudioBytes() const { return _rawAudioBytes; }
     uint32_t getDurationMs() const;
+    uint8_t getPeakPercent() const;
 
 private:
     I2SAudioDriver* _driver;
     float _digitalGain;
     bool _isRecording;
+    bool _useCompactFormat;
+    uint32_t _recSampleRate;
+    uint16_t _recBitsPerSample;
+    int32_t _peakAmplitude;
 
     uint8_t* _wavBuffer;
     size_t _maxBufferSize;

@@ -9,7 +9,7 @@ AudioPlayer::AudioPlayer()
     : _isInitialized(false),
       _i2sPort(I2S_SPK_PORT),
       _currentSampleRate(AUDIO_SAMPLE_RATE),
-      _masterVolume(0.8f) {
+      _masterVolume(0.45f) {
 }
 
 AudioPlayer::~AudioPlayer() {
@@ -30,8 +30,8 @@ bool AudioPlayer::begin() {
         .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT, // Estéreo estándar para decodificación MAX98357A
         .communication_format = (i2s_comm_format_t)(I2S_COMM_FORMAT_STAND_I2S),
         .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-        .dma_buf_count = 6,
-        .dma_buf_len = 512,
+        .dma_buf_count = 4,
+        .dma_buf_len = 128,
         .use_apll = false,
         .tx_desc_auto_clear = true, // Limpieza automática del buffer para evitar zumbidos residuales
         .fixed_mclk = 0
@@ -112,12 +112,22 @@ void AudioPlayer::playSineWave(float frequencyHz, uint32_t durationMs, float vol
     float phase = 0.0f;
     float phaseIncrement = (2.0f * (float)M_PI * frequencyHz) / (float)sampleRate;
 
+    size_t framesWrittenTotal = 0;
     size_t framesRemaining = totalFrames;
+    const size_t fadeFrames = 80; // ~5 ms de fade-in/fade-out suave para evitar "clics"
+
     while (framesRemaining > 0) {
         size_t framesInChunk = (framesRemaining < bufferFrames) ? framesRemaining : bufferFrames;
 
         for (size_t i = 0; i < framesInChunk; i++) {
-            int16_t sample = (int16_t)(sinf(phase) * 32767.0f * effectiveVol);
+            size_t idx = framesWrittenTotal + i;
+            float env = 1.0f;
+            if (idx < fadeFrames) {
+                env = (float)idx / (float)fadeFrames;
+            } else if (idx > totalFrames - fadeFrames) {
+                env = (float)(totalFrames - idx) / (float)fadeFrames;
+            }
+            int16_t sample = (int16_t)(sinf(phase) * 32767.0f * effectiveVol * env);
             stereoBuffer[i * 2] = sample;     // Canal Izquierdo
             stereoBuffer[i * 2 + 1] = sample; // Canal Derecho
             phase += phaseIncrement;
@@ -128,19 +138,24 @@ void AudioPlayer::playSineWave(float frequencyHz, uint32_t durationMs, float vol
 
         size_t bytesWritten = 0;
         i2s_write(_i2sPort, (const char*)stereoBuffer, framesInChunk * sizeof(int16_t) * 2, &bytesWritten, portMAX_DELAY);
+        framesWrittenTotal += framesInChunk;
         framesRemaining -= framesInChunk;
     }
 
-    i2s_zero_dma_buffer(_i2sPort);
+    // Esperar a que los ~32 ms en cola del buffer DMA terminen de salir al amplificador
+    // (tx_desc_auto_clear=true garantiza silencio automático al vaciarse el DMA)
+    delay(40);
 }
 
 void AudioPlayer::playTone(SystemTone tone) {
     switch (tone) {
         case SystemTone::STARTUP:
-            // Tono amigable de bienvenida (Do5 -> Sol5)
-            playSineWave(523.25f, 90, 0.4f);
-            delay(30);
-            playSineWave(783.99f, 140, 0.5f);
+            // Melodía amigable de bienvenida (Do5 -> Mi5 -> Sol5)
+            playSineWave(523.25f, 120, 0.50f);
+            delay(25);
+            playSineWave(659.25f, 120, 0.55f);
+            delay(25);
+            playSineWave(783.99f, 200, 0.60f);
             break;
 
         case SystemTone::START_LISTENING:
@@ -247,13 +262,27 @@ bool AudioPlayer::playWav(const uint8_t* wavData, size_t wavSize) {
 
     setSampleRate(sampleRate);
 
-    const int16_t* pcmSamples = (const int16_t*)(wavData + dataOffset);
-    size_t totalSamples = dataBytes / sizeof(int16_t);
-
     const size_t framesPerBatch = 256;
     int16_t outputStereoBuffer[framesPerBatch * 2];
 
-    if (numChannels == 1) {
+    if (bitsPerSample == 8 && numChannels == 1) {
+        const uint8_t* pcm8 = wavData + dataOffset;
+        size_t sampleIdx = 0;
+        while (sampleIdx < dataBytes) {
+            size_t batchCount = (dataBytes - sampleIdx < framesPerBatch) ? (dataBytes - sampleIdx) : framesPerBatch;
+            for (size_t i = 0; i < batchCount; i++) {
+                int16_t s16 = (int16_t)(((int32_t)pcm8[sampleIdx + i] - 128) << 8);
+                int16_t sample = (int16_t)((float)s16 * _masterVolume);
+                outputStereoBuffer[i * 2] = sample;
+                outputStereoBuffer[i * 2 + 1] = sample;
+            }
+            size_t bytesWritten = 0;
+            i2s_write(_i2sPort, (const char*)outputStereoBuffer, batchCount * sizeof(int16_t) * 2, &bytesWritten, portMAX_DELAY);
+            sampleIdx += batchCount;
+        }
+    } else if (numChannels == 1) {
+        const int16_t* pcmSamples = (const int16_t*)(wavData + dataOffset);
+        size_t totalSamples = dataBytes / sizeof(int16_t);
         // Expansión de Mono a Estéreo para alimentar ambos canales del MAX98357A
         size_t sampleIdx = 0;
         while (sampleIdx < totalSamples) {
@@ -269,6 +298,8 @@ bool AudioPlayer::playWav(const uint8_t* wavData, size_t wavSize) {
             sampleIdx += batchCount;
         }
     } else {
+        const int16_t* pcmSamples = (const int16_t*)(wavData + dataOffset);
+        size_t totalSamples = dataBytes / sizeof(int16_t);
         // Ya es estéreo
         size_t frameIdx = 0;
         size_t totalFrames = totalSamples / 2;
@@ -284,7 +315,7 @@ bool AudioPlayer::playWav(const uint8_t* wavData, size_t wavSize) {
         }
     }
 
-    i2s_zero_dma_buffer(_i2sPort);
+    delay(40);
     Serial.println(F("[PLAYER] Reproducción de audio completada."));
     return true;
 }

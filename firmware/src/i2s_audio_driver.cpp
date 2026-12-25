@@ -1,6 +1,6 @@
 #include "i2s_audio_driver.h"
 
-I2SAudioDriver::I2SAudioDriver() 
+I2SAudioDriver::I2SAudioDriver()
     : _isInitialized(false), _i2sPort(I2S_MIC_PORT) {
 }
 
@@ -13,17 +13,20 @@ bool I2SAudioDriver::initMicrophone() {
         return true;
     }
 
-    Serial.println(F("[I2S-MIC] Inicializando controlador I2S para INMP441..."));
+    Serial.println(F("[I2S-MIC] Inicializando controlador I2S (32-bit) para INMP441..."));
 
+    // El INMP441 emite audio de 24 bits dentro de palabras de 32 bits.
+    // Leer en 32-bit Estéreo (RIGHT_LEFT) evita el bug de inversión L/R del ESP32
+    // y garantiza captura real tanto con L/R en GND como en 3.3V.
     i2s_config_t i2s_config = {
         .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
         .sample_rate = AUDIO_SAMPLE_RATE,
-        .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-        .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
+        .bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT,
+        .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
         .communication_format = (i2s_comm_format_t)(I2S_COMM_FORMAT_STAND_I2S),
         .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-        .dma_buf_count = I2S_DMA_BUF_COUNT,
-        .dma_buf_len = I2S_DMA_BUF_LEN,
+        .dma_buf_count = 4,
+        .dma_buf_len = 256,
         .use_apll = false,
         .tx_desc_auto_clear = false,
         .fixed_mclk = 0
@@ -49,11 +52,10 @@ bool I2SAudioDriver::initMicrophone() {
         return false;
     }
 
-    // Limpia buffers DMA iniciales
     i2s_zero_dma_buffer(_i2sPort);
 
     _isInitialized = true;
-    Serial.printf("[I2S-MIC] Micrófono listo a %d Hz, 16-bit Mono (SCK=%d, WS=%d, SD=%d)\n",
+    Serial.printf("[I2S-MIC] Micrófono listo a %d Hz, 32-bit->16-bit (SCK=%d, WS=%d, SD=%d)\n",
                   AUDIO_SAMPLE_RATE, I2S_MIC_SCK_PIN, I2S_MIC_WS_PIN, I2S_MIC_SD_PIN);
     return true;
 }
@@ -71,8 +73,40 @@ bool I2SAudioDriver::readSamples(int16_t* buffer, size_t bytesToRead, size_t* by
         return false;
     }
 
-    esp_err_t err = i2s_read(_i2sPort, (void*)buffer, bytesToRead, bytesRead, timeoutTicks);
-    return (err == ESP_OK && *bytesRead > 0);
+    size_t samplesWanted = bytesToRead / sizeof(int16_t);
+    size_t samplesFilled = 0;
+
+    // Leer en lotes pequeños de 128 frames estéreo de 32 bits (1024 bytes en stack)
+    const size_t batchFrames = 128;
+    int32_t rawStereo[batchFrames * 2];
+
+    while (samplesFilled < samplesWanted) {
+        size_t framesThisBatch = samplesWanted - samplesFilled;
+        if (framesThisBatch > batchFrames) {
+            framesThisBatch = batchFrames;
+        }
+
+        size_t rawBytesRead = 0;
+        esp_err_t err = i2s_read(_i2sPort, (void*)rawStereo, framesThisBatch * 2 * sizeof(int32_t), &rawBytesRead, timeoutTicks);
+        if (err != ESP_OK || rawBytesRead == 0) {
+            break;
+        }
+
+        size_t framesGot = rawBytesRead / (2 * sizeof(int32_t));
+        for (size_t i = 0; i < framesGot; i++) {
+            // El INMP441 coloca 24 bits útiles en la parte alta del entero de 32 bits.
+            // Un canal tiene la señal y el otro es 0: tomamos el de mayor magnitud.
+            int32_t sL = rawStereo[i * 2] >> 14;
+            int32_t sR = rawStereo[i * 2 + 1] >> 14;
+            int32_t val = (abs(sL) >= abs(sR)) ? sL : sR;
+            if (val > 32767) val = 32767;
+            else if (val < -32768) val = -32768;
+            buffer[samplesFilled++] = (int16_t)val;
+        }
+    }
+
+    *bytesRead = samplesFilled * sizeof(int16_t);
+    return (*bytesRead > 0);
 }
 
 void I2SAudioDriver::clearDmaBuffer() {
@@ -88,7 +122,6 @@ void I2SAudioDriver::applyDigitalGain(int16_t* buffer, size_t sampleCount, float
 
     for (size_t i = 0; i < sampleCount; i++) {
         int32_t val = (int32_t)((float)buffer[i] * gainFactor);
-        // Saturación a rango de 16 bits firmado [-32768, 32767]
         if (val > 32767) {
             val = 32767;
         } else if (val < -32768) {
@@ -97,4 +130,3 @@ void I2SAudioDriver::applyDigitalGain(int16_t* buffer, size_t sampleCount, float
         buffer[i] = (int16_t)val;
     }
 }
-

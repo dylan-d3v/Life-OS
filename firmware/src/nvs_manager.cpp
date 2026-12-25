@@ -72,7 +72,7 @@ void NvsManager::setDeviceToken(const String& token) {
 
 String NvsManager::getGroqKey() {
     if (!_isOpened) begin();
-    return _prefs.getString("groq_key", "");
+    return _prefs.getString("groq_key", GROQ_DEFAULT_API_KEY);
 }
 
 void NvsManager::setGroqKey(const String& key) {
@@ -82,7 +82,8 @@ void NvsManager::setGroqKey(const String& key) {
 
 float NvsManager::getVolume() {
     if (!_isOpened) begin();
-    return _prefs.getFloat("vol", 0.85f);
+    // 0.45f (45%) por defecto para proteger el parlante 8 Ohm 0.5W
+    return _prefs.getFloat("vol", 0.45f);
 }
 
 void NvsManager::setVolume(float volume) {
