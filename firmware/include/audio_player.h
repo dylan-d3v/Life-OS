@@ -72,6 +72,17 @@ public:
     size_t playChunk(const uint8_t* pcmData, size_t bytesToWrite);
 
     /**
+     * Reproduce un bloque de muestras PCM 16-bit mono aplicando control de volumen
+     * seguro (_masterVolume <= 0.45f para parlante 8 Ohm 0.5W @ 3.3V) y expansión a estéreo.
+     */
+    size_t playMonoPcm16Chunk(const int16_t* monoSamples, size_t sampleCount);
+
+    /**
+     * Espera a que se vacíe el buffer DMA de salida (evita cortes al final de un stream TTS).
+     */
+    void finishStream();
+
+    /**
      * Ajusta la frecuencia de muestreo del reloj I2S.
      */
     bool setSampleRate(uint32_t sampleRate);

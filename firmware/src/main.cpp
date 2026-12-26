@@ -11,6 +11,9 @@
 #include "kev_bridge_service.h"
 #include "tts_service.h"
 #include "oled_display.h"
+#include "crypto_service.h"
+#include "supabase_client.h"
+#include "kev_autonomous_service.h"
 
 /**
  * =============================================================================
@@ -28,7 +31,10 @@ PowerManager powerManager(PIN_BATTERY_ADC, PIN_BUTTON_PTT, INACTIVITY_SLEEP_MS);
 NvsManager nvsManager;
 WiFiManager wifiManager;
 
-// Servicios de Red e Inteligencia
+// Servicios de Red, Criptografía e Inteligencia
+CryptoService cryptoService;
+SupabaseClientService supabaseClient;
+KevAutonomousService kevAutonomous;
 SttService sttService;
 KevBridgeService kevBridge;
 TtsService ttsService;
@@ -143,9 +149,10 @@ void setup() {
         suspendWithOledClock();
     }
 
-    // 4. Inicializar entrada de micrófono (INMP441) y grabador WAV
+    // 4. Inicializar entrada de micrófono (INMP441) y grabador WAV con ganancia calibrada
+    float micGain = nvsManager.getMicGain();
     audioDriver.initMicrophone();
-    audioRecorder.begin(&audioDriver, 2.5f);
+    audioRecorder.begin(&audioDriver, micGain);
 
     // 5. Conexión Wi-Fi y sincronización de fecha/hora real (NTP Ecuador UTC-5)
     oledDisplay.showBootScreen("Conectando a Wi-Fi...");
@@ -162,12 +169,64 @@ void setup() {
         Serial.println(F("[AVISO] Wi-Fi no conectada. Funcionando en modo local"));
     }
 
-    // 6. Configuración de servicios de backend
+    // 6. Configuración de cifrado E2EE (AES-256-GCM) y servicios de backend
+    String e2eeKeyB64 = nvsManager.getE2eeKeyB64();
+    if (e2eeKeyB64.length() > 0) {
+        if (cryptoService.setKeyFromBase64(e2eeKeyB64)) {
+            Serial.println(F("[CRYPTO] Clave AES-256 cargada desde Base64 (0 ms)."));
+        } else {
+            Serial.printf("[CRYPTO] Error cargando clave Base64: %s\n", cryptoService.getLastError().c_str());
+        }
+    } else if (String(SUPABASE_USER_EMAIL).length() > 0 && String(LIFE_OS_MASTER_PASSWORD).length() > 0) {
+        oledDisplay.showBootScreen("Derivando clave E2EE...");
+        if (cryptoService.deriveKeyFromMasterPassword(SUPABASE_USER_EMAIL, LIFE_OS_MASTER_PASSWORD)) {
+            nvsManager.setE2eeKeyB64(cryptoService.getKeyBase64());
+            Serial.println(F("[CRYPTO] Clave AES-256 derivada y cacheada en NVS."));
+        } else {
+            Serial.printf("[CRYPTO] Error derivando clave E2EE: %s\n", cryptoService.getLastError().c_str());
+        }
+    } else {
+        Serial.println(F("[CRYPTO] Aviso: Sin clave E2EE en secrets.h (pendiente para Camino A)."));
+    }
+
+    if (cryptoService.isReady()) {
+        if (cryptoService.runSelfTest()) {
+            Serial.println(F("[CRYPTO] Motor AES-256-GCM verificado (compatible con EncryptedPayload v1)."));
+        } else {
+            Serial.printf("[CRYPTO] Self-test falló: %s\n", cryptoService.getLastError().c_str());
+        }
+    }
+
     String gatewayUrl = nvsManager.getGatewayUrl();
     String groqKey = nvsManager.getGroqKey();
+    String geminiKey = nvsManager.getGeminiKey();
+
     sttService.configure(groqKey, "whisper-large-v3-turbo");
+    supabaseClient.configure(
+        SUPABASE_DEFAULT_URL,
+        SUPABASE_DEFAULT_ANON_KEY,
+        SUPABASE_USER_EMAIL,
+        SUPABASE_USER_PASSWORD,
+        &nvsManager
+    );
+    kevAutonomous.configure(groqKey, &cryptoService, &supabaseClient, "openai/gpt-oss-20b");
     kevBridge.configure(gatewayUrl, nvsManager.getDeviceToken());
     ttsService.configure(gatewayUrl + "/tts");
+    if (geminiKey.length() > 15) {
+        kevAutonomous.configureFallbackGemini(geminiKey, "gemini-3.6-flash");
+        ttsService.configureGemini(geminiKey, "gemini-2.5-flash-preview-tts", "Kore");
+        Serial.println(F("[TTS] Gemini TTS Streaming en español habilitado (24 kHz PCM, Vol máx 45%)."));
+    }
+
+    if (kevAutonomous.isReady()) {
+        if (kevAutonomous.hasGeminiFallback()) {
+            Serial.println(F("[MODE] CAMINO A ACTIVO: Groq (openai/gpt-oss-20b) -> Fallback Gemini (gemini-3.6-flash) + AES-256-GCM + Supabase."));
+        } else {
+            Serial.println(F("[MODE] CAMINO A ACTIVO: Groq (openai/gpt-oss-20b) + AES-256-GCM + Supabase."));
+        }
+    } else {
+        Serial.println(F("[MODE] Camino A pendiente de credenciales en secrets.h (Supabase/E2EE). Usando fallback."));
+    }
 
     // 7. Mostrar pantalla principal activa estilo Smartphone
     updateOledStatus();
@@ -210,6 +269,9 @@ void processVoiceCommand() {
                                             transcription);
     }
 
+    // Liberar de inmediato los ~96 KB del buffer WAV para maximizar Heap libre antes de LLM/Supabase/TTS
+    audioRecorder.releaseBuffer();
+
     if (!sttOk || transcription.isEmpty()) {
         Serial.printf("[PIPELINE] Falló STT: %s\n", sttService.getLastError().c_str());
         audioPlayer.playTone(SystemTone::ERROR_TONE);
@@ -222,16 +284,59 @@ void processVoiceCommand() {
     }
 
     Serial.printf("[PIPELINE 2/3] Texto reconocido: \"%s\"\n", transcription.c_str());
-    String heardPreview = "\"" + transcription + "\"";
-    oledDisplay.showProcessingScreen(heardPreview.c_str());
+    oledDisplay.showProcessingScreen("Consultando a Kev...");
 
-    // PASO 2: Despacho de Intención a Kev (TypeSafe AI Engine)
+    // PASO 2 (CAMINO A - 100% AUTÓNOMO): Kev LLM -> AES-256-GCM -> Supabase REST -> OLED + Gemini TTS
+    if (kevAutonomous.isReady()) {
+        AutonomousKevResult autoRes;
+        bool autoOk = kevAutonomous.processVoiceTranscription(transcription, autoRes);
+
+        if (!autoOk || !autoRes.success) {
+            Serial.printf("[PIPELINE] Error en Camino A: %s\n", autoRes.error.c_str());
+            audioPlayer.playTone(SystemTone::ERROR_TONE);
+            oledDisplay.showResultScreen(false, autoRes.error.isEmpty() ? "Error procesando orden." : autoRes.error);
+            delay(3000);
+            updateOledStatus();
+            oledDisplay.showReadyScreen();
+            digitalWrite(PIN_LED_STATUS, LOW);
+            powerManager.resetInactivityTimer();
+            return;
+        }
+
+        Serial.printf("[PIPELINE 3/3] Acción autónoma [%s] OK -> OLED: \"%s\" | TTS: \"%s\"\n",
+                      autoRes.actionName.c_str(),
+                      autoRes.oledSummary.c_str(),
+                      autoRes.ttsMessage.c_str());
+
+        // Confirmación visual instantánea en OLED + tono breve de éxito
+        audioPlayer.playTone(SystemTone::SUCCESS);
+        oledDisplay.showResultScreen(true, autoRes.oledSummary);
+
+        // Confirmación hablada autónoma con Gemini TTS Streaming (con fallback seguro a pausa OLED)
+        bool spokeOk = false;
+        if (ttsService.hasGeminiConfigured() && !autoRes.ttsMessage.isEmpty()) {
+            spokeOk = ttsService.speakGeminiStream(autoRes.ttsMessage, &audioPlayer);
+        }
+
+        if (!spokeOk) {
+            delay(3000);
+        } else {
+            delay(800); // Mantener el texto en OLED un instante tras terminar de hablar
+        }
+
+        updateOledStatus();
+        oledDisplay.showReadyScreen();
+        digitalWrite(PIN_LED_STATUS, LOW);
+        powerManager.resetInactivityTimer();
+        return;
+    }
+
+    // FALLBACK LEGACY (solo si aún faltan credenciales Supabase/E2EE en secrets.h)
     KevResponse kevResponse;
     bool kevOk = kevBridge.sendTextCommand(transcription, kevResponse);
 
     if (!kevOk || !kevResponse.success) {
-        Serial.printf("[PIPELINE] Gateway Kev no disponible (%s). Mostrando transcripción en OLED.\n",
-                      kevBridge.getLastError().c_str());
+        Serial.printf("[PIPELINE] Camino A sin credenciales completas y Gateway no disponible. Mostrando transcripción.\n");
         audioPlayer.playTone(SystemTone::SUCCESS);
         oledDisplay.showResultScreen(true, "Oido: " + transcription);
         delay(3500);
@@ -241,21 +346,13 @@ void processVoiceCommand() {
         return;
     }
 
-    Serial.printf("[PIPELINE 3/3] Acción ejecutada: %s. Confirmación: \"%s\"\n",
+    Serial.printf("[PIPELINE 3/3] Acción legacy: %s. Confirmación: \"%s\"\n",
                   kevResponse.actionName.c_str(), kevResponse.summary.c_str());
 
-    // PASO 3: Confirmación auditiva por tonos musicales cortos (Opción 1) + Resumen en OLED
     audioPlayer.playTone(SystemTone::SUCCESS);
     String displayMsg = kevResponse.summary.isEmpty() ? kevResponse.ttsMessage : kevResponse.summary;
     oledDisplay.showResultScreen(true, displayMsg);
-
-#if ENABLE_VOICE_TTS
-    if (!kevResponse.ttsMessage.isEmpty()) {
-        ttsService.speakText(kevResponse.ttsMessage, &audioPlayer);
-    }
-#else
-    delay(2800); // Mantener el resultado visible en pantalla OLED ~2.8 segundos
-#endif
+    delay(2800);
 
     updateOledStatus();
     oledDisplay.showReadyScreen();

@@ -43,12 +43,13 @@ public:
     void clearDmaBuffer();
 
     /**
-     * Aplica ganancia digital de software con protección contra distorsión (clipping).
+     * Aplica ganancia digital de software con limitador suave (soft-knee >80%) contra saturación brusca.
      * @param buffer Muestras PCM a amplificar in-place.
      * @param sampleCount Número de muestras en el buffer.
-     * @param gainFactor Factor multiplicador (e.g. 2.0f a 4.0f para INMP441).
+     * @param gainFactor Factor multiplicador (por defecto MIC_DIGITAL_GAIN = 7.5f para INMP441).
+     * @param outLimitedCount Puntero opcional para contabilizar muestras comprimidas por el soft-limiter.
      */
-    static void applyDigitalGain(int16_t* buffer, size_t sampleCount, float gainFactor);
+    static void applyDigitalGain(int16_t* buffer, size_t sampleCount, float gainFactor, uint32_t* outLimitedCount = nullptr);
 
     bool isInitialized() const { return _isInitialized; }
 

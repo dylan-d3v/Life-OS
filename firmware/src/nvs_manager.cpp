@@ -30,9 +30,24 @@ void NvsManager::end() {
     }
 }
 
-String NvsManager::getWifiSSID() {
+String NvsManager::getStringSafe(const char* key, const char* defaultValue) {
     if (!_isOpened) begin();
-    return _prefs.getString("wifi_ssid", WIFI_DEFAULT_SSID);
+    if (!_prefs.isKey(key)) {
+        return String(defaultValue);
+    }
+    return _prefs.getString(key, defaultValue);
+}
+
+float NvsManager::getFloatSafe(const char* key, float defaultValue) {
+    if (!_isOpened) begin();
+    if (!_prefs.isKey(key)) {
+        return defaultValue;
+    }
+    return _prefs.getFloat(key, defaultValue);
+}
+
+String NvsManager::getWifiSSID() {
+    return getStringSafe("wifi_ssid", WIFI_DEFAULT_SSID);
 }
 
 void NvsManager::setWifiSSID(const String& ssid) {
@@ -41,8 +56,7 @@ void NvsManager::setWifiSSID(const String& ssid) {
 }
 
 String NvsManager::getWifiPass() {
-    if (!_isOpened) begin();
-    return _prefs.getString("wifi_pass", WIFI_DEFAULT_PASS);
+    return getStringSafe("wifi_pass", WIFI_DEFAULT_PASS);
 }
 
 void NvsManager::setWifiPass(const String& pass) {
@@ -51,8 +65,7 @@ void NvsManager::setWifiPass(const String& pass) {
 }
 
 String NvsManager::getGatewayUrl() {
-    if (!_isOpened) begin();
-    return _prefs.getString("gateway_url", LIFE_OS_GATEWAY_URL);
+    return getStringSafe("gateway_url", LIFE_OS_GATEWAY_URL);
 }
 
 void NvsManager::setGatewayUrl(const String& url) {
@@ -61,8 +74,7 @@ void NvsManager::setGatewayUrl(const String& url) {
 }
 
 String NvsManager::getDeviceToken() {
-    if (!_isOpened) begin();
-    return _prefs.getString("device_token", "");
+    return getStringSafe("device_token", "");
 }
 
 void NvsManager::setDeviceToken(const String& token) {
@@ -71,8 +83,7 @@ void NvsManager::setDeviceToken(const String& token) {
 }
 
 String NvsManager::getGroqKey() {
-    if (!_isOpened) begin();
-    return _prefs.getString("groq_key", GROQ_DEFAULT_API_KEY);
+    return getStringSafe("groq_key", GROQ_DEFAULT_API_KEY);
 }
 
 void NvsManager::setGroqKey(const String& key) {
@@ -80,15 +91,85 @@ void NvsManager::setGroqKey(const String& key) {
     _prefs.putString("groq_key", key);
 }
 
-float NvsManager::getVolume() {
+String NvsManager::getGeminiKey() {
+    return getStringSafe("gemini_key", GEMINI_DEFAULT_API_KEY);
+}
+
+void NvsManager::setGeminiKey(const String& key) {
     if (!_isOpened) begin();
+    _prefs.putString("gemini_key", key);
+}
+
+String NvsManager::getE2eeKeyB64() {
+    String compileTimeKey = String(LIFE_OS_E2EE_KEY_B64);
+    compileTimeKey.trim();
+    if (compileTimeKey.length() > 0) {
+        return compileTimeKey;
+    }
+    return getStringSafe("e2ee_key_b64", "");
+}
+
+void NvsManager::setE2eeKeyB64(const String& keyB64) {
+    if (!_isOpened) begin();
+    _prefs.putString("e2ee_key_b64", keyB64);
+}
+
+String NvsManager::getSupabaseAccessToken() {
+    return getStringSafe("sb_token", "");
+}
+
+String NvsManager::getSupabaseRefreshToken() {
+    return getStringSafe("sb_ref", "");
+}
+
+String NvsManager::getSupabaseUserId() {
+    return getStringSafe("sb_uid", "");
+}
+
+uint32_t NvsManager::getSupabaseExpiresAt() {
+    if (!_isOpened) begin();
+    if (!_prefs.isKey("sb_exp")) return 0;
+    return _prefs.getUInt("sb_exp", 0);
+}
+
+void NvsManager::saveSupabaseSession(const String& accessToken, const String& refreshToken, const String& userId, uint32_t expiresAt) {
+    if (!_isOpened) begin();
+    _prefs.putString("sb_token", accessToken);
+    _prefs.putString("sb_ref", refreshToken);
+    _prefs.putString("sb_uid", userId);
+    _prefs.putUInt("sb_exp", expiresAt);
+}
+
+void NvsManager::clearSupabaseSession() {
+    if (!_isOpened) begin();
+    _prefs.remove("sb_token");
+    _prefs.remove("sb_ref");
+    _prefs.remove("sb_uid");
+    _prefs.remove("sb_exp");
+}
+
+float NvsManager::getVolume() {
     // 0.45f (45%) por defecto para proteger el parlante 8 Ohm 0.5W
-    return _prefs.getFloat("vol", 0.45f);
+    return getFloatSafe("vol", 0.45f);
 }
 
 void NvsManager::setVolume(float volume) {
     if (!_isOpened) begin();
     _prefs.putFloat("vol", volume);
+}
+
+float NvsManager::getMicGain() {
+    float gain = getFloatSafe("mic_gain", MIC_DIGITAL_GAIN);
+    if (gain < 0.5f) gain = 0.5f;
+    if (gain > 25.0f) gain = 25.0f;
+    return gain;
+}
+
+void NvsManager::setMicGain(float gain) {
+    if (!_isOpened) begin();
+    if (gain < 0.5f) gain = 0.5f;
+    if (gain > 25.0f) gain = 25.0f;
+    _prefs.putFloat("mic_gain", gain);
 }
 
 bool NvsManager::hasWifiConfigured() {

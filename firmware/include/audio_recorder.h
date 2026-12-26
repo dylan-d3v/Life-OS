@@ -38,7 +38,7 @@ public:
     /**
      * Inicializa el grabador asignando buffers de memoria según la disponibilidad de RAM/PSRAM.
      */
-    bool begin(I2SAudioDriver* driver, float digitalGain = 2.5f);
+    bool begin(I2SAudioDriver* driver, float digitalGain = MIC_DIGITAL_GAIN);
 
     /**
      * Inicia una nueva sesión de grabación, limpiando buffers previos.
@@ -58,7 +58,13 @@ public:
     void stopRecording();
 
     /**
-     * Libera el buffer grabado para recuperar memoria.
+     * Libera el buffer grabado para recuperar memoria RAM antes de sesiones TLS
+     * (Kev LLM, Supabase, TTS). Se reasigna automáticamente al iniciar la siguiente grabación.
+     */
+    void releaseBuffer();
+
+    /**
+     * Libera el buffer grabado y resetea por completo el estado del grabador.
      */
     void clear();
 
@@ -68,6 +74,9 @@ public:
     size_t getRawAudioBytes() const { return _rawAudioBytes; }
     uint32_t getDurationMs() const;
     uint8_t getPeakPercent() const;
+    uint8_t getRmsPercent() const;
+    float getDigitalGain() const { return _digitalGain; }
+    void setDigitalGain(float gain) { _digitalGain = gain; }
 
 private:
     I2SAudioDriver* _driver;
@@ -77,6 +86,14 @@ private:
     uint32_t _recSampleRate;
     uint16_t _recBitsPerSample;
     int32_t _peakAmplitude;
+    uint64_t _sumSquares;
+    uint32_t _recordedSampleCount;
+    uint32_t _softLimitedCount;
+
+    // Estado del filtro bloqueador DC (High-Pass IIR entero ~51 Hz @ 16 kHz, 0 bytes de heap)
+    bool _dcInitialized;
+    int32_t _dcPrevX;
+    int32_t _dcPrevYQ8;
 
     uint8_t* _wavBuffer;
     size_t _maxBufferSize;
@@ -84,6 +101,8 @@ private:
     size_t _rawAudioBytes;
     unsigned long _recordStartTime;
 
+    bool ensureBufferAllocated();
+    void applyDcBlocker(int16_t* samples, size_t count);
     static void populateWavHeader(WavHeader& header, uint32_t sampleRate, uint16_t bitsPerSample, uint16_t channels, uint32_t dataBytes);
 };
 

@@ -42,13 +42,31 @@ public:
     String getDeviceToken();
     void setDeviceToken(const String& token);
 
-    // API Key de Groq / Whisper
+    // API Keys de IA (Groq Whisper/LLM y Gemini TTS)
     String getGroqKey();
     void setGroqKey(const String& key);
 
-    // Preferencias de Usuario
+    String getGeminiKey();
+    void setGeminiKey(const String& key);
+
+    // Clave derivada E2EE AES-256 (Base64 de 32 bytes) cacheada en NVS
+    String getE2eeKeyB64();
+    void setE2eeKeyB64(const String& keyB64);
+
+    // Sesión Supabase cacheada en NVS para sobrevivir a Deep Sleep
+    String getSupabaseAccessToken();
+    String getSupabaseRefreshToken();
+    String getSupabaseUserId();
+    uint32_t getSupabaseExpiresAt();
+    void saveSupabaseSession(const String& accessToken, const String& refreshToken, const String& userId, uint32_t expiresAt);
+    void clearSupabaseSession();
+
+    // Preferencias de Usuario y Audio
     float getVolume();
     void setVolume(float volume);
+
+    float getMicGain();
+    void setMicGain(float gain);
 
     /**
      * Comprueba si hay credenciales Wi-Fi guardadas en NVS.
@@ -63,6 +81,9 @@ public:
 private:
     Preferences _prefs;
     bool _isOpened;
+
+    String getStringSafe(const char* key, const char* defaultValue);
+    float getFloatSafe(const char* key, float defaultValue);
 
     static const char* NVS_NAMESPACE;
 };

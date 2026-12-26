@@ -1,13 +1,20 @@
 #include "audio_recorder.h"
+#include <math.h>
 
 AudioRecorder::AudioRecorder()
     : _driver(nullptr),
-      _digitalGain(2.5f),
+      _digitalGain(MIC_DIGITAL_GAIN),
       _isRecording(false),
       _useCompactFormat(false),
       _recSampleRate(AUDIO_SAMPLE_RATE),
       _recBitsPerSample(AUDIO_BITS_PER_SAMPLE),
       _peakAmplitude(0),
+      _sumSquares(0),
+      _recordedSampleCount(0),
+      _softLimitedCount(0),
+      _dcInitialized(false),
+      _dcPrevX(0),
+      _dcPrevYQ8(0),
       _wavBuffer(nullptr),
       _maxBufferSize(0),
       _currentWavSize(0),
@@ -24,7 +31,15 @@ bool AudioRecorder::begin(I2SAudioDriver* driver, float digitalGain) {
     _digitalGain = digitalGain;
 
     if (_wavBuffer != nullptr) {
-        clear();
+        releaseBuffer();
+    }
+
+    return ensureBufferAllocated();
+}
+
+bool AudioRecorder::ensureBufferAllocated() {
+    if (_wavBuffer != nullptr) {
+        return true;
     }
 
     size_t targetFullBytes = AUDIO_BUFFER_SIZE_BYTES + sizeof(WavHeader);
@@ -73,13 +88,45 @@ bool AudioRecorder::begin(I2SAudioDriver* driver, float digitalGain) {
 
     uint32_t bytesPerSec = _recSampleRate * AUDIO_CHANNELS * (_recBitsPerSample / 8);
     uint32_t capacitySecs = (_maxBufferSize - sizeof(WavHeader)) / bytesPerSec;
-    Serial.printf("[RECORDER] Buffer compacto en RAM: %u KB (%u Hz %u-bit -> hasta ~%u segs de voz)\n",
+    Serial.printf("[RECORDER] Buffer compacto en RAM: %u KB (%u Hz %u-bit -> hasta ~%u segs | Ganancia=%.1fx)\n",
                   (unsigned int)(_maxBufferSize / 1024),
                   (unsigned int)_recSampleRate,
                   (unsigned int)_recBitsPerSample,
-                  (unsigned int)capacitySecs);
+                  (unsigned int)capacitySecs,
+                  _digitalGain);
 
     return true;
+}
+
+void AudioRecorder::applyDcBlocker(int16_t* samples, size_t count) {
+    if (samples == nullptr || count == 0) {
+        return;
+    }
+
+    // Filtro pasa-altos IIR de 1er orden en punto fijo Q8:
+    // y[n] = x[n] - x[n-1] + (251/256) * y[n-1]  (alpha = 0.98047 -> fc ~51 Hz @ 16 kHz)
+    // Elimina offset DC del MEMS INMP441 y vibraciones mecánicas de baja frecuencia (<50 Hz)
+    // antes de aplicar la ganancia digital 7.5x, manteniendo el silencio centrado en 128 (8-bit).
+    for (size_t i = 0; i < count; i++) {
+        int32_t x = (int32_t)samples[i];
+        if (!_dcInitialized) {
+            _dcPrevX = x;
+            _dcPrevYQ8 = 0;
+            _dcInitialized = true;
+            samples[i] = 0;
+            continue;
+        }
+
+        int32_t diffQ8 = (x - _dcPrevX) * 256;
+        int32_t yQ8 = diffQ8 + (int32_t)(((int64_t)_dcPrevYQ8 * 251) >> 8);
+        _dcPrevX = x;
+        _dcPrevYQ8 = yQ8;
+
+        int32_t clean = yQ8 >> 8;
+        if (clean > 32767) clean = 32767;
+        else if (clean < -32768) clean = -32768;
+        samples[i] = (int16_t)clean;
+    }
 }
 
 void AudioRecorder::populateWavHeader(WavHeader& header, uint32_t sampleRate, uint16_t bitsPerSample, uint16_t channels, uint32_t dataBytes) {
@@ -101,8 +148,13 @@ void AudioRecorder::populateWavHeader(WavHeader& header, uint32_t sampleRate, ui
 }
 
 bool AudioRecorder::startRecording() {
-    if (_driver == nullptr || !_driver->isInitialized() || _wavBuffer == nullptr) {
-        Serial.println(F("[RECORDER] Error: Grabador o driver I2S no inicializado"));
+    if (_driver == nullptr || !_driver->isInitialized()) {
+        Serial.println(F("[RECORDER] Error: Driver I2S no inicializado"));
+        return false;
+    }
+
+    if (_wavBuffer == nullptr && !ensureBufferAllocated()) {
+        Serial.println(F("[RECORDER] Error: No se pudo reasignar buffer de audio"));
         return false;
     }
 
@@ -110,6 +162,12 @@ bool AudioRecorder::startRecording() {
     _rawAudioBytes = 0;
     _currentWavSize = sizeof(WavHeader);
     _peakAmplitude = 0;
+    _sumSquares = 0;
+    _recordedSampleCount = 0;
+    _softLimitedCount = 0;
+    _dcInitialized = false;
+    _dcPrevX = 0;
+    _dcPrevYQ8 = 0;
     _recordStartTime = millis();
     _isRecording = true;
 
@@ -145,8 +203,10 @@ bool AudioRecorder::recordStep() {
     bool ok = _driver->readSamples(sampleChunk, chunkSizeBytes, &bytesRead, pdMS_TO_TICKS(100));
     if (ok && bytesRead > 0) {
         size_t samplesRead = bytesRead / sizeof(int16_t);
-        // Amplificación por software
-        I2SAudioDriver::applyDigitalGain(sampleChunk, samplesRead, _digitalGain);
+        // 1. Limpiar offset DC y retumbo sub-grave (<51 Hz) antes de amplificar
+        applyDcBlocker(sampleChunk, samplesRead);
+        // 2. Amplificación por software con soft-knee limiter (>80%)
+        I2SAudioDriver::applyDigitalGain(sampleChunk, samplesRead, _digitalGain, &_softLimitedCount);
 
         uint8_t* dst = _wavBuffer + sizeof(WavHeader) + _rawAudioBytes;
 
@@ -159,6 +219,9 @@ bool AudioRecorder::recordStep() {
                 if (mag > _peakAmplitude) {
                     _peakAmplitude = mag;
                 }
+                _sumSquares += (uint64_t)((int64_t)avg * (int64_t)avg);
+                _recordedSampleCount++;
+
                 int32_t scaled = (avg >> 8) + 128;
                 if (scaled < 0) scaled = 0;
                 if (scaled > 255) scaled = 255;
@@ -167,10 +230,13 @@ bool AudioRecorder::recordStep() {
             _rawAudioBytes += outCount;
         } else {
             for (size_t i = 0; i < samplesRead; i++) {
-                int32_t mag = (sampleChunk[i] < 0) ? -sampleChunk[i] : sampleChunk[i];
+                int32_t s = (int32_t)sampleChunk[i];
+                int32_t mag = (s < 0) ? -s : s;
                 if (mag > _peakAmplitude) {
                     _peakAmplitude = mag;
                 }
+                _sumSquares += (uint64_t)((int64_t)s * (int64_t)s);
+                _recordedSampleCount++;
             }
             memcpy(dst, sampleChunk, bytesRead);
             _rawAudioBytes += bytesRead;
@@ -196,11 +262,29 @@ void AudioRecorder::stopRecording() {
 
     uint32_t durationMs = getDurationMs();
     uint8_t peakPct = getPeakPercent();
-    Serial.printf("[RECORDER] Grabación finalizada. Total: %u bytes (%u ms) | Nivel micro INMP441: %u%%%s\n",
+    uint8_t rmsPct = getRmsPercent();
+
+    const char* levelTag = " [OPTIMO 20%-35%]";
+    if (peakPct == 0) {
+        levelTag = " [ALERTA: señal en 0!]";
+    } else if (peakPct < 12) {
+        levelTag = " [BAJO <12%]";
+    } else if (peakPct < 20) {
+        levelTag = " [ACEPTABLE 12%-19%]";
+    } else if (peakPct > 85) {
+        levelTag = " [FUERTE - SOFT LIMITER ACTIVO]";
+    } else if (peakPct > 45) {
+        levelTag = " [CLARO Y FUERTE - SIN SATURAR]";
+    }
+
+    Serial.printf("[RECORDER] Grabación finalizada: %u bytes (%u ms) | Gain=%.1fx | Pico=%u%% | RMS=%u%% | SoftLim=%u%s\n",
                   (unsigned int)_currentWavSize,
                   (unsigned int)durationMs,
+                  _digitalGain,
                   (unsigned int)peakPct,
-                  (peakPct == 0 ? " [ALERTA: señal en 0!]" : " [OK]"));
+                  (unsigned int)rmsPct,
+                  (unsigned int)_softLimitedCount,
+                  levelTag);
 }
 
 uint32_t AudioRecorder::getDurationMs() const {
@@ -217,14 +301,36 @@ uint8_t AudioRecorder::getPeakPercent() const {
     return (pct > 100) ? 100 : (uint8_t)pct;
 }
 
-void AudioRecorder::clear() {
+uint8_t AudioRecorder::getRmsPercent() const {
+    if (_recordedSampleCount == 0 || _sumSquares == 0) return 0;
+    double meanSquare = (double)_sumSquares / (double)_recordedSampleCount;
+    double rms = sqrt(meanSquare);
+    int32_t pct = (int32_t)((rms * 100.0) / 32767.0);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return (uint8_t)pct;
+}
+
+void AudioRecorder::releaseBuffer() {
     _isRecording = false;
     if (_wavBuffer != nullptr) {
         free(_wavBuffer);
         _wavBuffer = nullptr;
+        Serial.printf("[RECORDER] Buffer WAV liberado (Heap libre ahora: %u KB)\n",
+                      (unsigned int)(ESP.getFreeHeap() / 1024));
     }
     _maxBufferSize = 0;
     _currentWavSize = 0;
     _rawAudioBytes = 0;
+}
+
+void AudioRecorder::clear() {
+    releaseBuffer();
     _peakAmplitude = 0;
+    _sumSquares = 0;
+    _recordedSampleCount = 0;
+    _softLimitedCount = 0;
+    _dcInitialized = false;
+    _dcPrevX = 0;
+    _dcPrevYQ8 = 0;
 }

@@ -96,8 +96,10 @@ bool I2SAudioDriver::readSamples(int16_t* buffer, size_t bytesToRead, size_t* by
         for (size_t i = 0; i < framesGot; i++) {
             // El INMP441 coloca 24 bits útiles en la parte alta del entero de 32 bits.
             // Un canal tiene la señal y el otro es 0: tomamos el de mayor magnitud.
-            int32_t sL = rawStereo[i * 2] >> 14;
-            int32_t sR = rawStereo[i * 2 + 1] >> 14;
+            // Desplazar >> 12 (en vez de >> 14) conserva 2 bits reales extra del ADC de 24 bits
+            // (+12 dB limpios tras eliminar el offset DC), ubicando voz suave en 20%-35% con 7.5x.
+            int32_t sL = rawStereo[i * 2] >> 12;
+            int32_t sR = rawStereo[i * 2 + 1] >> 12;
             int32_t val = (abs(sL) >= abs(sR)) ? sL : sR;
             if (val > 32767) val = 32767;
             else if (val < -32768) val = -32768;
@@ -115,18 +117,39 @@ void I2SAudioDriver::clearDmaBuffer() {
     }
 }
 
-void I2SAudioDriver::applyDigitalGain(int16_t* buffer, size_t sampleCount, float gainFactor) {
+void I2SAudioDriver::applyDigitalGain(int16_t* buffer, size_t sampleCount, float gainFactor, uint32_t* outLimitedCount) {
     if (buffer == nullptr || gainFactor == 1.0f) {
         return;
     }
 
+    // Soft-knee limiter C1-continuo por encima del 80% de escala completa (26214 / 32767)
+    // Preserva linealidad 100% exacta en el rango de voz suave/normal (0% - 80%)
+    // y comprime suavemente picos fuertes sin generar recorte cuadrado (hard clipping).
+    const float kneeThreshold = 26214.0f;
+    const float headroom = 32767.0f - kneeThreshold; // 6553.0f
+    uint32_t limitedSamples = 0;
+
     for (size_t i = 0; i < sampleCount; i++) {
-        int32_t val = (int32_t)((float)buffer[i] * gainFactor);
+        float amplified = (float)buffer[i] * gainFactor;
+        float absVal = (amplified >= 0.0f) ? amplified : -amplified;
+
+        if (absVal > kneeThreshold) {
+            float excess = absVal - kneeThreshold;
+            float compressed = kneeThreshold + (headroom * (excess / (excess + headroom)));
+            amplified = (amplified >= 0.0f) ? compressed : -compressed;
+            limitedSamples++;
+        }
+
+        int32_t val = (int32_t)amplified;
         if (val > 32767) {
             val = 32767;
         } else if (val < -32768) {
             val = -32768;
         }
         buffer[i] = (int16_t)val;
+    }
+
+    if (outLimitedCount != nullptr) {
+        *outLimitedCount += limitedSamples;
     }
 }

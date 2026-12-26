@@ -209,6 +209,43 @@ size_t AudioPlayer::playChunk(const uint8_t* pcmData, size_t bytesToWrite) {
     return bytesWritten;
 }
 
+size_t AudioPlayer::playMonoPcm16Chunk(const int16_t* monoSamples, size_t sampleCount) {
+    if (!_isInitialized || monoSamples == nullptr || sampleCount == 0) {
+        return 0;
+    }
+
+    // Protección hardware para parlante 8 Ohm 0.5W alimentado a 3.3V:
+    // limita la ganancia efectiva de voz continua a un techo seguro <= 0.45f.
+    float safeVol = (_masterVolume > 0.45f) ? 0.45f : _masterVolume;
+
+    const size_t batchFrames = 128;
+    int16_t stereoBuf[batchFrames * 2];
+    size_t idx = 0;
+    size_t totalBytesWritten = 0;
+
+    while (idx < sampleCount) {
+        size_t n = (sampleCount - idx < batchFrames) ? (sampleCount - idx) : batchFrames;
+        for (size_t i = 0; i < n; i++) {
+            int16_t s = (int16_t)((float)monoSamples[idx + i] * safeVol);
+            stereoBuf[i * 2] = s;
+            stereoBuf[i * 2 + 1] = s;
+        }
+        size_t written = 0;
+        i2s_write(_i2sPort, (const char*)stereoBuf, n * sizeof(int16_t) * 2, &written, portMAX_DELAY);
+        totalBytesWritten += written;
+        idx += n;
+    }
+
+    return totalBytesWritten;
+}
+
+void AudioPlayer::finishStream() {
+    if (_isInitialized) {
+        delay(45);
+        i2s_zero_dma_buffer(_i2sPort);
+    }
+}
+
 bool AudioPlayer::playWav(const uint8_t* wavData, size_t wavSize) {
     if (!_isInitialized || wavData == nullptr || wavSize < 44) {
         Serial.println(F("[PLAYER] Error: Buffer WAV inválido o nulo"));

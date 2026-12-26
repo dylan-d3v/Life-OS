@@ -97,6 +97,9 @@
 #define AUDIO_COMPACT_SAMPLE_RATE     8000
 #define AUDIO_COMPACT_BITS_PER_SAMPLE 8
 
+// Ganancia digital calibrada para INMP441 (7.5f lleva picos suaves de 7%-11% @ 2.5f al rango óptimo 20%-35%)
+#define MIC_DIGITAL_GAIN              7.5f
+
 // =============================================================================
 // 3. PARÁMETROS DEL SISTEMA Y GESTIÓN DE ENERGÍA
 // =============================================================================
@@ -134,9 +137,40 @@
 #endif
 
 #ifndef GROQ_DEFAULT_API_KEY
-#define GROQ_DEFAULT_API_KEY    ""
+#define GROQ_DEFAULT_API_KEY       ""
 #endif
 
-#define LIFE_OS_DEVICE_ID       "pocket-assistant-01"
-#define HTTP_REQUEST_TIMEOUT_MS 15000   // 15 segundos timeout de red
+#ifndef GEMINI_DEFAULT_API_KEY
+#define GEMINI_DEFAULT_API_KEY     ""
+#endif
+
+// Credenciales Supabase Directo y E2EE (Camino A 100% Autónomo)
+#ifndef SUPABASE_DEFAULT_URL
+#define SUPABASE_DEFAULT_URL       ""
+#endif
+
+#ifndef SUPABASE_DEFAULT_ANON_KEY
+#define SUPABASE_DEFAULT_ANON_KEY  ""
+#endif
+
+#ifndef SUPABASE_USER_EMAIL
+#define SUPABASE_USER_EMAIL        ""
+#endif
+
+#ifndef SUPABASE_USER_PASSWORD
+#define SUPABASE_USER_PASSWORD     ""
+#endif
+
+// Clave derivada AES-256 (Base64 de 32 bytes, copiable en Ajustes -> Clave Guardada de Life-OS)
+#ifndef LIFE_OS_E2EE_KEY_B64
+#define LIFE_OS_E2EE_KEY_B64       ""
+#endif
+
+// Alternativa opcional si LIFE_OS_E2EE_KEY_B64 está vacío: derivar 1 vez con PBKDF2 y cachear en NVS
+#ifndef LIFE_OS_MASTER_PASSWORD
+#define LIFE_OS_MASTER_PASSWORD    ""
+#endif
+
+#define LIFE_OS_DEVICE_ID          "pocket-assistant-01"
+#define HTTP_REQUEST_TIMEOUT_MS    15000   // 15 segundos timeout de red
 

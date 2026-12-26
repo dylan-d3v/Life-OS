@@ -18,16 +18,30 @@ public:
     ~TtsService();
 
     /**
-     * Configura la URL base del servicio de síntesis de voz (Companion Gateway / Cloud TTS).
-     * @param ttsEndpointUrl URL base (ej: http://192.168.1.100:8080/api/assistant/tts).
+     * Configura la URL base del servicio de síntesis de voz legacy (Companion Gateway).
      */
     void configure(const String& ttsEndpointUrl);
 
     /**
-     * Sintetiza y reproduce el texto indicado a través del altavoz I2S.
-     * @param text Mensaje en español a sintetizar (ttsMessage).
-     * @param player Puntero al reproductor de audio I2S.
-     * @return true si la síntesis y reproducción se completaron con éxito.
+     * Configura el modo TTS 100% autónomo usando Google Gemini TTS en streaming PCM 24 kHz.
+     * @param geminiApiKey Clave de Google AI Studio (`GEMINI_API_KEY`).
+     * @param model Modelo Gemini TTS (por defecto `gemini-2.5-flash-preview-tts`).
+     * @param voice Nombre de voz preconstruida (por defecto `Kore`).
+     */
+    void configureGemini(const String& geminiApiKey,
+                         const String& model = "gemini-2.5-flash-preview-tts",
+                         const String& voice = "Kore");
+
+    bool hasGeminiConfigured() const { return _geminiApiKey.length() > 15; }
+
+    /**
+     * Sintetiza y reproduce el texto en español vía streaming SSE PCM crudo (`audio/l16`, 16 kHz)
+     * desde Gemini TTS directo hacia el MAX98357A usando <2 KB de RAM.
+     */
+    bool speakGeminiStream(const String& text, AudioPlayer* player);
+
+    /**
+     * Sintetiza y reproduce el texto indicado a través del endpoint legacy de TTS.
      */
     bool speakText(const String& text, AudioPlayer* player);
 
@@ -36,9 +50,13 @@ public:
 
 private:
     String _ttsEndpointUrl;
+    String _geminiApiKey;
+    String _geminiModel;
+    String _geminiVoice;
     int _lastHttpCode;
     String _lastError;
 
     static String urlEncode(const String& str);
+    static String escapeJson(const String& str);
 };
 
