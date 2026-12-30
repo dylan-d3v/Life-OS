@@ -191,6 +191,18 @@ class MainActivity : FlutterActivity() {
                         )
                     )
                 }
+                "getAppDataDirectory" -> {
+                    result.success(filesDir.absolutePath)
+                }
+                "checkBiometricAvailability" -> {
+                    result.success(checkAndroidBiometricAvailability())
+                }
+                "authenticateBiometric" -> {
+                    val title = call.argument<String>("title") ?: "Verificar identidad"
+                    val reason = call.argument<String>("reason")
+                        ?: "Confirma tu huella digital para continuar"
+                    authenticateWithAndroidBiometrics(title, reason, result)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -417,12 +429,16 @@ class MainActivity : FlutterActivity() {
                 ) ?: BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
                 val status = when (code) {
                     BiometricManager.BIOMETRIC_SUCCESS -> "available"
+                    -1 -> { // BIOMETRIC_STATUS_UNKNOWN en algunos OEMs
+                        val hasFp = packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+                        if (hasFp) "available" else "unavailable"
+                    }
                     BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "not_enrolled"
                     BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "no_hardware"
                     else -> "unavailable"
                 }
                 mapOf(
-                    "available" to (code == BiometricManager.BIOMETRIC_SUCCESS),
+                    "available" to (status == "available"),
                     "status" to status,
                     "label" to "Huella Digital"
                 )
@@ -432,12 +448,16 @@ class MainActivity : FlutterActivity() {
                 val code = bm?.canAuthenticate() ?: BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
                 val status = when (code) {
                     BiometricManager.BIOMETRIC_SUCCESS -> "available"
+                    -1 -> { // BIOMETRIC_STATUS_UNKNOWN en algunos OEMs
+                        val hasFp = packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+                        if (hasFp) "available" else "unavailable"
+                    }
                     BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "not_enrolled"
                     BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "no_hardware"
                     else -> "unavailable"
                 }
                 mapOf(
-                    "available" to (code == BiometricManager.BIOMETRIC_SUCCESS),
+                    "available" to (status == "available"),
                     "status" to status,
                     "label" to "Huella Digital"
                 )
