@@ -286,3 +286,109 @@ bool SupabaseClientService::insertRow(const char* table, const String& jsonBody)
 
     return false;
 }
+
+bool SupabaseClientService::fetchRemoteConfigJson(String& outConfigJson) {
+    outConfigJson = "";
+    _lastError = "";
+    _lastHttpCode = 0;
+
+    if (!ensureAuthenticated()) {
+        return false;
+    }
+
+    auto doGetUser = [&](int& outCode, String& outBody) -> bool {
+        WiFiClientSecure client;
+        client.setInsecure();
+
+        HTTPClient http;
+        String url = _baseUrl + "/auth/v1/user";
+        if (!http.begin(client, url)) {
+            _lastError = "No se pudo abrir conexión HTTPS para GET /auth/v1/user";
+            outCode = -1;
+            return false;
+        }
+
+        http.setTimeout(8000);
+        http.addHeader("apikey", _anonKey);
+        http.addHeader("Authorization", "Bearer " + _accessToken);
+
+        outCode = http.GET();
+        if (outCode == HTTP_CODE_OK) {
+            outBody = http.getString();
+        }
+        http.end();
+        client.stop();
+        return (outCode == HTTP_CODE_OK);
+    };
+
+    int code = 0;
+    String body;
+    bool ok = doGetUser(code, body);
+    if (!ok && code == 401) {
+        _accessToken = "";
+        _expiresAt = 0;
+        if (_nvs != nullptr) _nvs->clearSupabaseSession();
+        if (authenticateWithPassword()) {
+            ok = doGetUser(code, body);
+        }
+    }
+
+    _lastHttpCode = code;
+    if (!ok) {
+        _lastError = "Error GET /auth/v1/user HTTP " + String(code);
+        return false;
+    }
+
+    JsonDocument filter;
+    filter["user_metadata"]["life_os_esp32_config_v1"] = true;
+
+    JsonDocument doc;
+    DeserializationError err = deserializeJson(doc, body, DeserializationOption::Filter(filter));
+    if (err) {
+        _lastError = "Error filtrando user_metadata: " + String(err.c_str());
+        return false;
+    }
+
+    JsonVariant cfgVar = doc["user_metadata"]["life_os_esp32_config_v1"];
+    if (!cfgVar.isNull() && cfgVar.is<JsonObject>()) {
+        serializeJson(cfgVar, outConfigJson);
+    }
+    return true;
+}
+
+bool SupabaseClientService::publishDeviceStatusJson(const String& statusJson) {
+    _lastError = "";
+    _lastHttpCode = 0;
+
+    if (statusJson.isEmpty() || !ensureAuthenticated()) {
+        return false;
+    }
+
+    WiFiClientSecure client;
+    client.setInsecure();
+
+    HTTPClient http;
+    String url = _baseUrl + "/auth/v1/user";
+    if (!http.begin(client, url)) {
+        _lastError = "No se pudo abrir conexión HTTPS para PUT /auth/v1/user";
+        return false;
+    }
+
+    http.setTimeout(8000);
+    http.addHeader("apikey", _anonKey);
+    http.addHeader("Authorization", "Bearer " + _accessToken);
+    http.addHeader("Content-Type", "application/json");
+
+    String payload = "{\"data\":{\"life_os_esp32_status_v1\":" + statusJson + "}}";
+    _lastHttpCode = http.PUT(payload);
+    http.end();
+    client.stop();
+
+    if (_lastHttpCode == HTTP_CODE_OK) {
+        Serial.println(F("[SUPABASE] Telemetría ACK publicada en user_metadata."));
+        return true;
+    }
+
+    _lastError = "Error PUT /auth/v1/user HTTP " + String(_lastHttpCode);
+    return false;
+}

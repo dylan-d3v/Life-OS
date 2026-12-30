@@ -97,6 +97,43 @@ class ApiUsageTrackerService {
     final prevDayPosts =
         (prev != null && prev.dayKey == todayKey) ? prev.dayPosts : 0;
 
+    // Actualizar desglose individual del modelo usado (ej. gemini-3.6-flash vs openai/gpt-oss-20b)
+    final modelKey = event.model.trim().isEmpty ? 'unknown' : event.model.trim();
+    final updatedModelEntries =
+        Map<String, DeviceModelUsageEntry>.from(prev?.modelEntries ?? const {});
+    final prevModel = updatedModelEntries[modelKey];
+    final prevModelDayPosts =
+        (prevModel != null && prevModel.dayKey == todayKey)
+            ? prevModel.dayPosts
+            : 0;
+    final prevModelDayTokens =
+        (prevModel != null && prevModel.dayKey == todayKey)
+            ? prevModel.dayTokens
+            : 0;
+    final prevModelDayNano =
+        (prevModel != null && prevModel.dayKey == todayKey)
+            ? prevModel.dayNanoUsd
+            : 0;
+
+    updatedModelEntries[modelKey] = DeviceModelUsageEntry(
+      model: modelKey,
+      totalPosts: (prevModel?.totalPosts ?? 0) + 1,
+      totalTokens: (prevModel?.totalTokens ?? 0) + event.totalTokens,
+      totalNanoUsd: (prevModel?.totalNanoUsd ?? 0) + postNanoUsd,
+      dayKey: todayKey,
+      dayPosts: prevModelDayPosts + 1,
+      dayTokens: prevModelDayTokens + event.totalTokens,
+      dayNanoUsd: prevModelDayNano + postNanoUsd,
+    );
+
+    // Si la respuesta provino de Groq con cabeceras x-ratelimit-*, guardar el remanente real
+    final isGroqPost = ModelPricingCatalog.isFreeTierModel(modelKey) ||
+        event.provider.toLowerCase().contains('groq');
+    final hasLiveGroqHeaders = isGroqPost &&
+        event.rateLimitRequests != null &&
+        event.rateRemainingRequests != null &&
+        event.rateLimitRequests! > 0;
+
     final updatedDeviceLedger = DeviceUsageLedger(
       deviceId: myDeviceId,
       deviceLabel: _currentPlatformLabel,
@@ -109,6 +146,23 @@ class ApiUsageTrackerService {
       dayNanoUsd: prevDayNano + postNanoUsd,
       dayPosts: prevDayPosts + 1,
       updatedAtMs: now.millisecondsSinceEpoch,
+      modelEntries: updatedModelEntries,
+      groqHeaderDayKey: hasLiveGroqHeaders
+          ? todayKey
+          : (prev?.groqHeaderDayKey == todayKey ? prev?.groqHeaderDayKey : null),
+      groqHeaderLimitReq: hasLiveGroqHeaders
+          ? event.rateLimitRequests
+          : (prev?.groqHeaderDayKey == todayKey
+              ? prev?.groqHeaderLimitReq
+              : null),
+      groqHeaderRemainingReq: hasLiveGroqHeaders
+          ? event.rateRemainingRequests
+          : (prev?.groqHeaderDayKey == todayKey
+              ? prev?.groqHeaderRemainingReq
+              : null),
+      groqHeaderAtMs: hasLiveGroqHeaders
+          ? now.millisecondsSinceEpoch
+          : (prev?.groqHeaderDayKey == todayKey ? prev?.groqHeaderAtMs : null),
     );
 
     final updatedLedgers =
@@ -328,6 +382,10 @@ class ApiUsageTrackerService {
     double? customOutput,
   }) {
     final catalogRate = ModelPricingCatalog.forModel(model);
+    // Los modelos del Free Tier de Groq siempre cuestan $0.00 incluso si hay tarifa custom de Gemini
+    if (ModelPricingCatalog.isFreeTierModel(model)) {
+      return catalogRate;
+    }
     if (customInput != null && customOutput != null) {
       return ModelPricingRate(
         inputUsdPerMillion: customInput,
@@ -350,6 +408,22 @@ class ApiUsageTrackerService {
     int sumTodayNano = 0;
     int sumTodayPosts = 0;
 
+    // Agregadores por modelo y cuota diaria de Groq
+    final Map<String, ({
+      int totalPosts,
+      int todayPosts,
+      int totalTokens,
+      int todayTokens,
+      int totalNano,
+      int todayNano,
+    })> modelAgg = {};
+
+    int groqTodayLocalPosts = 0;
+    int groqTodayLocalTokens = 0;
+    int? freshestGroqLimitReq;
+    int? freshestGroqRemReq;
+    int freshestGroqHeaderMs = -1;
+
     for (final ledger in store.ledgers.values) {
       if (ledger.updatedAtMs < store.resetEpochMs) continue;
       sumTotalNano += ledger.totalNanoUsd;
@@ -363,7 +437,73 @@ class ApiUsageTrackerService {
         sumTodayNano += ledger.dayNanoUsd;
         sumTodayPosts += ledger.dayPosts;
       }
+
+      for (final entry in ledger.modelEntries.values) {
+        final isToday = entry.dayKey == todayKey;
+        final dPosts = isToday ? entry.dayPosts : 0;
+        final dTokens = isToday ? entry.dayTokens : 0;
+        final dNano = isToday ? entry.dayNanoUsd : 0;
+
+        final prevAgg = modelAgg[entry.model];
+        modelAgg[entry.model] = (
+          totalPosts: (prevAgg?.totalPosts ?? 0) + entry.totalPosts,
+          todayPosts: (prevAgg?.todayPosts ?? 0) + dPosts,
+          totalTokens: (prevAgg?.totalTokens ?? 0) + entry.totalTokens,
+          todayTokens: (prevAgg?.todayTokens ?? 0) + dTokens,
+          totalNano: (prevAgg?.totalNano ?? 0) + entry.totalNanoUsd,
+          todayNano: (prevAgg?.todayNano ?? 0) + dNano,
+        );
+
+        if (ModelPricingCatalog.isFreeTierModel(entry.model)) {
+          groqTodayLocalPosts += dPosts;
+          groqTodayLocalTokens += dTokens;
+        }
+      }
+
+      if (ledger.groqHeaderDayKey == todayKey &&
+          ledger.groqHeaderLimitReq != null &&
+          ledger.groqHeaderRemainingReq != null &&
+          (ledger.groqHeaderAtMs ?? 0) > freshestGroqHeaderMs) {
+        freshestGroqHeaderMs = ledger.groqHeaderAtMs ?? 0;
+        freshestGroqLimitReq = ledger.groqHeaderLimitReq;
+        freshestGroqRemReq = ledger.groqHeaderRemainingReq;
+      }
     }
+
+    final breakdown = modelAgg.entries.map((e) {
+      final isFree = ModelPricingCatalog.isFreeTierModel(e.key);
+      return ModelUsageSummary(
+        model: e.key,
+        providerLabel: ModelPricingCatalog.providerForModel(e.key),
+        isFreeTier: isFree,
+        totalPosts: e.value.totalPosts,
+        todayPosts: e.value.todayPosts,
+        totalTokens: e.value.totalTokens,
+        todayTokens: e.value.todayTokens,
+        totalNanoUsd: e.value.totalNano,
+        todayNanoUsd: e.value.todayNano,
+      );
+    }).toList()
+      ..sort((a, b) => b.totalPosts.compareTo(a.totalPosts));
+
+    final int effectiveGroqReqLimit =
+        (freshestGroqLimitReq != null && freshestGroqLimitReq > 0)
+            ? freshestGroqLimitReq
+            : GroqFreeQuotaStatus.defaultDailyRequestLimit;
+    final int headerUsedToday =
+        (freshestGroqLimitReq != null && freshestGroqRemReq != null)
+            ? (freshestGroqLimitReq - freshestGroqRemReq)
+                .clamp(0, freshestGroqLimitReq)
+            : 0;
+    final int effectiveGroqUsedReq = max(groqTodayLocalPosts, headerUsedToday);
+
+    final groqQuota = GroqFreeQuotaStatus(
+      dailyRequestLimit: effectiveGroqReqLimit,
+      usedRequestsToday: effectiveGroqUsedReq,
+      dailyTokenLimit: GroqFreeQuotaStatus.defaultDailyTokenLimit,
+      usedTokensToday: groqTodayLocalTokens,
+      syncedFromLiveHeaders: freshestGroqLimitReq != null,
+    );
 
     return ApiUsageSnapshot(
       totalNanoUsd: sumTotalNano,
@@ -385,6 +525,8 @@ class ApiUsageTrackerService {
       syncedDevicesCount:
           store.ledgers.isEmpty ? 1 : store.ledgers.keys.length,
       isCloudSynced: store.isCloudSynced,
+      modelBreakdown: breakdown,
+      groqFreeQuota: groqQuota,
     );
   }
 

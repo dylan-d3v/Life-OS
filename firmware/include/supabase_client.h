@@ -45,6 +45,18 @@ public:
      */
     bool insertRow(const char* table, const String& jsonBody);
 
+    /**
+     * Descarga el objeto `user_metadata.life_os_esp32_config_v1` desde `GET /auth/v1/user`
+     * filtrando el resto del documento para minimizar consumo de RAM.
+     * Si aún no existe configuración remota en la nube, deja `outConfigJson = ""` y retorna true.
+     */
+    bool fetchRemoteConfigJson(String& outConfigJson);
+
+    /**
+     * Publica telemetría y acuse de recibo (`life_os_esp32_status_v1`) mediante `PUT /auth/v1/user`.
+     */
+    bool publishDeviceStatusJson(const String& statusJson);
+
     String getUserId() const { return _userId; }
     int getLastHttpCode() const { return _lastHttpCode; }
     String getLastError() const { return _lastError; }

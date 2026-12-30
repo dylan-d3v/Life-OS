@@ -132,6 +132,36 @@ void main() {
     expect(find.byKey(const Key('daily_reminder_time_button')), findsOneWidget);
     expect(find.byKey(const Key('tone_chip_chime')), findsOneWidget);
     expect(find.byKey(const Key('test_notification_button')), findsOneWidget);
+
+    // Verificar selector de LLM predeterminado, switch de fallback, barra de cuota Groq y lista de solo lectura
+    expect(find.byKey(const Key('llm_provider_chip_gemini')), findsOneWidget);
+    expect(find.byKey(const Key('llm_provider_chip_groq')), findsOneWidget);
+    expect(find.byKey(const Key('kev_llm_fallback_switch')), findsOneWidget);
+    expect(find.byKey(const Key('groq_free_quota_bar_card')), findsOneWidget);
+    expect(find.byKey(const Key('groq_free_quota_progress_bar')), findsOneWidget);
+    expect(find.byKey(const Key('per_model_accounting_section')), findsOneWidget);
+    expect(find.byKey(const Key('active_ai_models_readonly_list')), findsOneWidget);
+    expect(find.text('Solo lectura'), findsOneWidget);
+    expect(find.text('whisper-large-v3-turbo'), findsOneWidget);
+    expect(find.textContaining('gemini-2.5-flash-preview-tts'), findsOneWidget);
+    expect(
+      find.byKey(const Key('open_esp32_remote_config_from_settings_btn')),
+      findsOneWidget,
+    );
+
+    // Cambiar LLM predeterminado a Groq y desactivar fallback -> persiste y actualiza UI
+    await tester.ensureVisible(find.byKey(const Key('llm_provider_chip_groq')));
+    await tester.tap(find.byKey(const Key('llm_provider_chip_groq')));
+    await tester.pumpAndSettle();
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('life_os_setting_kev_default_llm'), equals('groq'));
+
+    await tester.ensureVisible(find.byKey(const Key('kev_llm_fallback_switch')));
+    await tester.tap(find.byKey(const Key('kev_llm_fallback_switch')));
+    await tester.pumpAndSettle();
+    expect(prefs.getBool('life_os_setting_kev_llm_fallback_enabled'), isFalse);
+    expect(find.text('Desactivado'), findsOneWidget);
   });
 
   testWidgets(

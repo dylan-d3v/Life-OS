@@ -14,6 +14,7 @@
 #include "crypto_service.h"
 #include "supabase_client.h"
 #include "kev_autonomous_service.h"
+#include "remote_config_service.h"
 
 /**
  * =============================================================================
@@ -31,10 +32,11 @@ PowerManager powerManager(PIN_BATTERY_ADC, PIN_BUTTON_PTT, INACTIVITY_SLEEP_MS);
 NvsManager nvsManager;
 WiFiManager wifiManager;
 
-// Servicios de Red, Criptografía e Inteligencia
+// Servicios de Red, Criptografía, Configuración Remota e Inteligencia
 CryptoService cryptoService;
 SupabaseClientService supabaseClient;
 KevAutonomousService kevAutonomous;
+RemoteConfigService remoteConfigService;
 SttService sttService;
 KevBridgeService kevBridge;
 TtsService ttsService;
@@ -87,6 +89,12 @@ void setup() {
     // Si despertó únicamente por el temporizador de 1 minuto para actualizar la hora grande en reposo
     // y el usuario NO está presionando el botón PTT: refrescar pantalla rápido sin encender Wi-Fi ni audio
     if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER && digitalRead(PIN_BUTTON_PTT) == HIGH) {
+        nvsManager.begin();
+        oledDisplay.setDisplayConfig(
+            RemoteConfigService::pctToOledContrast(nvsManager.getOledBrightnessPct()),
+            RemoteConfigService::pctToOledContrast(nvsManager.getOledSleepBrightnessPct()),
+            nvsManager.getOledInverted()
+        );
         if (oledDisplay.begin(false)) {
             oledDisplay.showDeepSleepClockScreen();
             powerManager.enterDeepSleep(OledDisplay::getSecondsUntilNextMinute());
@@ -115,16 +123,24 @@ void setup() {
 
     printWakeupReason();
 
-    // 1. Inicializar pantalla OLED 0.96" I2C (SDA=D21, SCL=D19)
+    // 1. Inicializar almacenamiento no volátil (NVS), cargar config remota previa y energía
+    nvsManager.begin();
+    remoteConfigService.loadFromNvs(nvsManager);
+    oledDisplay.setDisplayConfig(
+        RemoteConfigService::pctToOledContrast(remoteConfigService.getConfig().oledBrightnessPct),
+        RemoteConfigService::pctToOledContrast(remoteConfigService.getConfig().oledSleepBrightnessPct),
+        remoteConfigService.getConfig().oledInverted
+    );
+
+    // 2. Inicializar pantalla OLED 0.96" I2C (SDA=D21, SCL=D19) ya con el brillo/inversión del usuario
     if (oledDisplay.begin()) {
         oledDisplay.showBootScreen("Iniciando sistema...");
     }
 
-    // 2. Inicializar almacenamiento no volátil (NVS), LED y energía
-    nvsManager.begin();
     pinMode(PIN_LED_STATUS, OUTPUT);
     digitalWrite(PIN_LED_STATUS, LOW);
     powerManager.begin();
+    powerManager.setInactivityTimeoutMs((uint32_t)remoteConfigService.getConfig().inactivitySleepSec * 1000UL);
 
     // Telemetría de batería
     BatteryStatus bat = powerManager.readBattery();
@@ -133,7 +149,7 @@ void setup() {
 
     // 3. Inicializar altavoz (MAX98357A)
     if (audioPlayer.begin()) {
-        audioPlayer.setVolume(nvsManager.getVolume());
+        audioPlayer.setVolume(remoteConfigService.getConfig().speakerVolume);
         if (bat.isLow) {
             audioPlayer.playTone(SystemTone::BATTERY_LOW);
         } else {
@@ -209,13 +225,30 @@ void setup() {
         SUPABASE_USER_PASSWORD,
         &nvsManager
     );
-    kevAutonomous.configure(groqKey, &cryptoService, &supabaseClient, "openai/gpt-oss-20b");
+    kevAutonomous.configure(groqKey, &cryptoService, &supabaseClient, remoteConfigService.getConfig().groqModel);
     kevBridge.configure(gatewayUrl, nvsManager.getDeviceToken());
     ttsService.configure(gatewayUrl + "/tts");
     if (geminiKey.length() > 15) {
-        kevAutonomous.configureFallbackGemini(geminiKey, "gemini-3.6-flash");
-        ttsService.configureGemini(geminiKey, "gemini-2.5-flash-preview-tts", "Kore");
-        Serial.println(F("[TTS] Gemini TTS Streaming en español habilitado (24 kHz PCM, Vol máx 45%)."));
+        kevAutonomous.configureFallbackGemini(geminiKey, remoteConfigService.getConfig().geminiModel);
+        ttsService.configureGemini(geminiKey, "gemini-2.5-flash-preview-tts", remoteConfigService.getConfig().ttsVoice);
+        Serial.println(F("[TTS] Gemini TTS Streaming en español disponible (24 kHz PCM, Vol máx 45%)."));
+    }
+
+    // Aplicar política guardada en NVS y sincronizar ajustes remotos desde Supabase si hay Wi-Fi
+    remoteConfigService.applyToHardware(
+        audioPlayer, audioRecorder, oledDisplay, powerManager, kevAutonomous, ttsService
+    );
+    if (wifiOk && supabaseClient.isConfigured()) {
+        RemoteSyncResult syncRes = remoteConfigService.syncFromCloud(
+            supabaseClient, nvsManager, audioPlayer, audioRecorder,
+            oledDisplay, powerManager, kevAutonomous, ttsService,
+            wifiManager.getRSSI()
+        );
+        if (syncRes == RemoteSyncResult::APPLIED_NEW_VERSION) {
+            String msg = "Config remota v" + String(remoteConfigService.getConfig().version) + " aplicada!";
+            oledDisplay.showResultScreen(true, msg);
+            delay(900);
+        }
     }
 
     if (kevAutonomous.isReady()) {
@@ -312,9 +345,11 @@ void processVoiceCommand() {
         audioPlayer.playTone(SystemTone::SUCCESS);
         oledDisplay.showResultScreen(true, autoRes.oledSummary);
 
-        // Confirmación hablada autónoma con Gemini TTS Streaming (con fallback seguro a pausa OLED)
+        // Confirmación hablada autónoma con Gemini TTS Streaming (si ttsEnabled está activo en config remota)
         bool spokeOk = false;
-        if (ttsService.hasGeminiConfigured() && !autoRes.ttsMessage.isEmpty()) {
+        if (remoteConfigService.getConfig().ttsEnabled &&
+            ttsService.hasGeminiConfigured() &&
+            !autoRes.ttsMessage.isEmpty()) {
             spokeOk = ttsService.speakGeminiStream(autoRes.ttsMessage, &audioPlayer);
         }
 
@@ -389,10 +424,35 @@ void loop() {
         audioRecorder.stopRecording();
         audioPlayer.playTone(SystemTone::STOP_LISTENING);
 
-        if (audioRecorder.getWavSize() > 44 && audioRecorder.getDurationMs() >= 400) {
+        if (audioRecorder.getWavSize() > 44 && audioRecorder.getDurationMs() >= 380) {
             Serial.printf("[PTT] Grabación completada (%u ms). Iniciando pipeline...\n",
                           (unsigned int)audioRecorder.getDurationMs());
             processVoiceCommand();
+        } else if (wifiManager.isConnected() && supabaseClient.isConfigured()) {
+            // Toque corto (<380 ms) estando despierto: sincronizar configuración remota al instante
+            Serial.println(F("[PTT] Toque corto detectado -> Sincronizando configuración remota desde Supabase..."));
+            audioRecorder.releaseBuffer();
+            oledDisplay.showProcessingScreen("Sincronizando config...");
+            RemoteSyncResult syncRes = remoteConfigService.syncFromCloud(
+                supabaseClient, nvsManager, audioPlayer, audioRecorder,
+                oledDisplay, powerManager, kevAutonomous, ttsService,
+                wifiManager.getRSSI()
+            );
+            int ver = remoteConfigService.getConfig().version;
+            if (syncRes == RemoteSyncResult::APPLIED_NEW_VERSION) {
+                audioPlayer.playTone(SystemTone::SUCCESS);
+                oledDisplay.showResultScreen(true, "Config v" + String(ver) + " aplicada!");
+            } else if (syncRes == RemoteSyncResult::UP_TO_DATE || syncRes == RemoteSyncResult::NO_REMOTE_CONFIG) {
+                audioPlayer.playTone(SystemTone::PROCESSING);
+                oledDisplay.showResultScreen(true, ver > 0 ? ("Config al dia (v" + String(ver) + ")") : "Sin cambios remotos.");
+            } else {
+                audioPlayer.playTone(SystemTone::ERROR_TONE);
+                oledDisplay.showResultScreen(false, "Error sincronizando config.");
+            }
+            delay(1400);
+            updateOledStatus();
+            oledDisplay.showReadyScreen();
+            powerManager.resetInactivityTimer();
         } else {
             Serial.println(F("[PTT] Grabación descartada (muy corta)"));
             audioPlayer.playTone(SystemTone::ERROR_TONE);

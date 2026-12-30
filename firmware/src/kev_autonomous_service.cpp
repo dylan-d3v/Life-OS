@@ -114,6 +114,8 @@ static const char* WEEKDAYS_ES[7] = {
 KevAutonomousService::KevAutonomousService()
     : _model("openai/gpt-oss-20b"),
       _geminiModel("gemini-3.6-flash"),
+      _preferGeminiDefault(false),
+      _fallbackEnabled(true),
       _crypto(nullptr),
       _supabase(nullptr),
       _lastHttpCode(0),
@@ -142,6 +144,24 @@ void KevAutonomousService::configureFallbackGemini(const String& geminiApiKey,
     _geminiApiKey.trim();
     if (model.length() > 0) {
         _geminiModel = model;
+    }
+}
+
+void KevAutonomousService::setRoutingPolicy(bool preferGeminiDefault,
+                                            bool fallbackEnabled,
+                                            const String& groqModel,
+                                            const String& geminiModel) {
+    _preferGeminiDefault = preferGeminiDefault;
+    _fallbackEnabled = fallbackEnabled;
+    String gm = groqModel;
+    gm.trim();
+    if (gm.length() > 0) {
+        _model = gm;
+    }
+    String gmm = geminiModel;
+    gmm.trim();
+    if (gmm.length() > 0) {
+        _geminiModel = gmm;
     }
 }
 
@@ -850,46 +870,47 @@ bool KevAutonomousService::processVoiceTranscription(const String& userText, Aut
     String textReply;
     bool llmOk = false;
 
-    // 1. Intento Primario: Groq Cloud (openai/gpt-oss-20b, $0 Free Tier)
-    if (_groqApiKey.length() > 10) {
-        llmOk = callOpenAiCompatibleLlm(
-            GROQ_LLM_HOST,
-            GROQ_LLM_PORT,
-            GROQ_LLM_PATH,
-            _groqApiKey,
-            _model,
-            false,
-            userText,
-            toolName,
-            toolArgsJson,
-            textReply
-        );
-        if (llmOk) {
-            outResult.llmModelUsed = _model;
-        }
-    }
+    const bool hasGroq = (_groqApiKey.length() > 10);
+    const bool hasGemini = (_geminiApiKey.length() > 15);
+    const bool tryGeminiFirst = (_preferGeminiDefault && hasGemini) || (!hasGroq && hasGemini);
 
-    // 2. Fallback Automático: Google Gemini (gemini-3.6-flash) si Groq falló o no está configurado
-    if (!llmOk && hasGeminiFallback()) {
-        if (_groqApiKey.length() > 10) {
-            Serial.printf("[KEV-LLM] Fallback automático activado: Groq falló (%s) -> Reintentando con Gemini (%s)...\n",
-                          _lastError.c_str(), _geminiModel.c_str());
-        }
-        llmOk = callOpenAiCompatibleLlm(
-            GEMINI_LLM_HOST,
-            GEMINI_LLM_PORT,
-            GEMINI_LLM_PATH,
-            _geminiApiKey,
-            _geminiModel,
-            true,
-            userText,
-            toolName,
-            toolArgsJson,
-            textReply
+    auto invokeGroq = [&]() -> bool {
+        if (!hasGroq) return false;
+        bool ok = callOpenAiCompatibleLlm(
+            GROQ_LLM_HOST, GROQ_LLM_PORT, GROQ_LLM_PATH,
+            _groqApiKey, _model, false, userText,
+            toolName, toolArgsJson, textReply
         );
-        if (llmOk) {
-            outResult.usedFallbackLlm = (_groqApiKey.length() > 10);
-            outResult.llmModelUsed = _geminiModel;
+        if (ok) outResult.llmModelUsed = _model;
+        return ok;
+    };
+
+    auto invokeGemini = [&]() -> bool {
+        if (!hasGemini) return false;
+        bool ok = callOpenAiCompatibleLlm(
+            GEMINI_LLM_HOST, GEMINI_LLM_PORT, GEMINI_LLM_PATH,
+            _geminiApiKey, _geminiModel, true, userText,
+            toolName, toolArgsJson, textReply
+        );
+        if (ok) outResult.llmModelUsed = _geminiModel;
+        return ok;
+    };
+
+    if (tryGeminiFirst) {
+        llmOk = invokeGemini();
+        if (!llmOk && _fallbackEnabled && hasGroq) {
+            Serial.printf("[KEV-LLM] Fallback activado: Gemini falló (%s) -> Reintentando con Groq (%s)...\n",
+                          _lastError.c_str(), _model.c_str());
+            llmOk = invokeGroq();
+            if (llmOk) outResult.usedFallbackLlm = true;
+        }
+    } else {
+        llmOk = invokeGroq();
+        if (!llmOk && _fallbackEnabled && hasGemini) {
+            Serial.printf("[KEV-LLM] Fallback activado: Groq falló (%s) -> Reintentando con Gemini (%s)...\n",
+                          _lastError.c_str(), _geminiModel.c_str());
+            llmOk = invokeGemini();
+            if (llmOk) outResult.usedFallbackLlm = true;
         }
     }
 

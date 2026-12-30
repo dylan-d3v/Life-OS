@@ -7,6 +7,7 @@ import '../../calendar/presentation/calendar_view.dart';
 import '../../finance/presentation/finance_view.dart';
 import '../../notes/presentation/notes_view.dart';
 import '../../projects/presentation/projects_view.dart';
+import '../../hardware/presentation/esp32_remote_config_view.dart';
 import '../../settings/presentation/settings_provider.dart';
 import '../../settings/presentation/settings_view.dart';
 import '../../tasks/presentation/daily_schedule_view.dart';
@@ -37,6 +38,7 @@ class MobileScaffold extends ConsumerWidget {
       NavSection.schedule ||
       NavSection.calendar ||
       NavSection.projects ||
+      NavSection.satellite ||
       NavSection.settings =>
         4,
     };
@@ -221,6 +223,8 @@ class MobileScaffold extends ConsumerWidget {
         return const FinanceView(key: ValueKey('view_finance'));
       case NavSection.projects:
         return const ProjectsView(key: ValueKey('view_projects'));
+      case NavSection.satellite:
+        return const Esp32RemoteConfigView(key: ValueKey('view_satellite'));
       case NavSection.settings:
         return const SettingsView(key: ValueKey('view_settings'));
     }
@@ -318,6 +322,25 @@ class MobileScaffold extends ConsumerWidget {
                     ref
                         .read(activeSectionProvider.notifier)
                         .select(NavSection.projects);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.developer_board_rounded,
+                      color: Color(0xFF818CF8)),
+                  title: const Text('Satélite ESP32',
+                      style: TextStyle(color: Colors.white)),
+                  subtitle: const Text(
+                      'Control remoto de volumen, OLED, energía y modelos IA',
+                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                  trailing: const Icon(Icons.chevron_right,
+                      color: Color(0xFF64748B)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    ref
+                        .read(activeSectionProvider.notifier)
+                        .select(NavSection.satellite);
                   },
                 ),
                 ListTile(

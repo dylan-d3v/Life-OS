@@ -83,8 +83,38 @@ class ModelPricingRate {
 
 /// Catálogo preconfigurado de precios oficiales por modelo (con `gemini-3.6-flash` por defecto).
 class ModelPricingCatalog {
+  /// Identifica modelos que corren bajo la capa gratuita (Free Tier $0) de Groq Cloud.
+  static bool isFreeTierModel(String model) {
+    final m = model.trim().toLowerCase();
+    return m.contains('gpt-oss') ||
+        m.contains('whisper-large-v3') ||
+        m.contains('qwen3.8') ||
+        m.contains('allam-2') ||
+        m.contains('orpheus');
+  }
+
+  static String providerForModel(String model) {
+    final m = model.trim().toLowerCase();
+    if (isFreeTierModel(m) || m.contains('llama-3')) {
+      return 'Groq Cloud';
+    }
+    if (m.contains('gemini')) {
+      return 'Google Gemini';
+    }
+    return 'Cloud LLM';
+  }
+
   static ModelPricingRate forModel(String model) {
     final m = model.trim().toLowerCase();
+
+    // Modelos gratuitos de Groq Cloud Free Tier ($0.00 USD)
+    if (isFreeTierModel(m)) {
+      return const ModelPricingRate(
+        inputUsdPerMillion: 0.0,
+        cachedInputUsdPerMillion: 0.0,
+        outputUsdPerMillion: 0.0,
+      );
+    }
 
     // Familia Gemini 3.6 Flash / 3.5 Flash (Modelo principal del usuario)
     if (m.contains('3.6-flash') || m == 'gemini-3.5-flash') {
@@ -158,6 +188,10 @@ class ApiPostUsageEvent {
   final int cachedPromptTokens;
   final bool isEstimated;
   final DateTime timestamp;
+  final int? rateLimitRequests;
+  final int? rateRemainingRequests;
+  final int? rateLimitTokens;
+  final int? rateRemainingTokens;
 
   const ApiPostUsageEvent({
     required this.provider,
@@ -167,21 +201,46 @@ class ApiPostUsageEvent {
     this.cachedPromptTokens = 0,
     this.isEstimated = false,
     required this.timestamp,
+    this.rateLimitRequests,
+    this.rateRemainingRequests,
+    this.rateLimitTokens,
+    this.rateRemainingTokens,
   });
 
   int get totalTokens => promptTokens + completionTokens;
 
+  static int? _parseHeaderInt(Map<String, String>? headers, String targetKey) {
+    if (headers == null || headers.isEmpty) return null;
+    final lowerTarget = targetKey.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == lowerTarget) {
+        return int.tryParse(entry.value.trim());
+      }
+    }
+    return null;
+  }
+
   /// Extrae el evento de uso desde el objeto JSON OpenAI-compatible devuelto por Gemini o Groq.
-  /// Si el proveedor no incluyó `usage`, calcula una estimación conservadora por caracteres (~4 chars/token).
+  /// Si el proveedor incluyó cabeceras `x-ratelimit-*` (Groq), extrae el límite restante real.
   factory ApiPostUsageEvent.fromHttpJson({
     required String provider,
     required String model,
     required Map<String, dynamic> responseJson,
+    Map<String, String>? responseHeaders,
     required String fallbackPromptText,
     required String fallbackResponseText,
     DateTime? timestamp,
   }) {
     final now = timestamp ?? DateTime.now();
+    final limitReq =
+        _parseHeaderInt(responseHeaders, 'x-ratelimit-limit-requests');
+    final remReq =
+        _parseHeaderInt(responseHeaders, 'x-ratelimit-remaining-requests');
+    final limitTok =
+        _parseHeaderInt(responseHeaders, 'x-ratelimit-limit-tokens');
+    final remTok =
+        _parseHeaderInt(responseHeaders, 'x-ratelimit-remaining-tokens');
+
     final usage = responseJson['usage'];
     if (usage is Map<String, dynamic>) {
       final promptTokens = (usage['prompt_tokens'] as num?)?.toInt() ?? 0;
@@ -202,12 +261,17 @@ class ApiPostUsageEvent {
           cachedPromptTokens: cachedTokens,
           isEstimated: false,
           timestamp: now,
+          rateLimitRequests: limitReq,
+          rateRemainingRequests: remReq,
+          rateLimitTokens: limitTok,
+          rateRemainingTokens: remTok,
         );
       }
     }
 
     final estPrompt = (fallbackPromptText.length / 4).ceil();
-    final estCompletion = (fallbackResponseText.length / 4).ceil().clamp(12, 5000);
+    final estCompletion =
+        (fallbackResponseText.length / 4).ceil().clamp(12, 5000);
     return ApiPostUsageEvent(
       provider: provider,
       model: model,
@@ -216,8 +280,134 @@ class ApiPostUsageEvent {
       cachedPromptTokens: 0,
       isEstimated: true,
       timestamp: now,
+      rateLimitRequests: limitReq,
+      rateRemainingRequests: remReq,
+      rateLimitTokens: limitTok,
+      rateRemainingTokens: remTok,
     );
   }
+}
+
+/// Contabilidad acumulada de un modelo específico dentro de un dispositivo.
+class DeviceModelUsageEntry {
+  final String model;
+  final int totalPosts;
+  final int totalTokens;
+  final int totalNanoUsd;
+  final String dayKey;
+  final int dayPosts;
+  final int dayTokens;
+  final int dayNanoUsd;
+
+  const DeviceModelUsageEntry({
+    required this.model,
+    this.totalPosts = 0,
+    this.totalTokens = 0,
+    this.totalNanoUsd = 0,
+    required this.dayKey,
+    this.dayPosts = 0,
+    this.dayTokens = 0,
+    this.dayNanoUsd = 0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'm': model,
+        'tp': totalPosts,
+        'tt': totalTokens,
+        'tn': totalNanoUsd,
+        'dk': dayKey,
+        'dp': dayPosts,
+        'dt': dayTokens,
+        'dn': dayNanoUsd,
+      };
+
+  factory DeviceModelUsageEntry.fromJson(Map<String, dynamic> json) {
+    return DeviceModelUsageEntry(
+      model: json['m'] as String? ?? 'unknown',
+      totalPosts: (json['tp'] as num?)?.toInt() ?? 0,
+      totalTokens: (json['tt'] as num?)?.toInt() ?? 0,
+      totalNanoUsd: (json['tn'] as num?)?.toInt() ?? 0,
+      dayKey: json['dk'] as String? ?? '1970-01-01',
+      dayPosts: (json['dp'] as num?)?.toInt() ?? 0,
+      dayTokens: (json['dt'] as num?)?.toInt() ?? 0,
+      dayNanoUsd: (json['dn'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// Resumen consolidado por modelo (sumando Android + Windows) para mostrar en Ajustes.
+class ModelUsageSummary {
+  final String model;
+  final String providerLabel;
+  final bool isFreeTier;
+  final int totalPosts;
+  final int todayPosts;
+  final int totalTokens;
+  final int todayTokens;
+  final int totalNanoUsd;
+  final int todayNanoUsd;
+
+  const ModelUsageSummary({
+    required this.model,
+    required this.providerLabel,
+    required this.isFreeTier,
+    this.totalPosts = 0,
+    this.todayPosts = 0,
+    this.totalTokens = 0,
+    this.todayTokens = 0,
+    this.totalNanoUsd = 0,
+    this.todayNanoUsd = 0,
+  });
+
+  String get formattedTotalCents =>
+      isFreeTier ? 'Gratis (0.00 ¢)' : ApiUsageUnits.formatCents(totalNanoUsd);
+  String get formattedTodayCents =>
+      isFreeTier ? '0.00 ¢' : ApiUsageUnits.formatCents(todayNanoUsd);
+}
+
+/// Estado de cuota diaria gratuita de Groq Cloud (Free Tier: 100 RPD / 200,000 TPD por defecto,
+/// o calibrado en vivo con las cabeceras `x-ratelimit-*` del servidor de Groq).
+class GroqFreeQuotaStatus {
+  static const int defaultDailyRequestLimit = 100;
+  static const int defaultDailyTokenLimit = 200000;
+
+  final int dailyRequestLimit;
+  final int usedRequestsToday;
+  final int dailyTokenLimit;
+  final int usedTokensToday;
+  final bool syncedFromLiveHeaders;
+
+  const GroqFreeQuotaStatus({
+    this.dailyRequestLimit = defaultDailyRequestLimit,
+    this.usedRequestsToday = 0,
+    this.dailyTokenLimit = defaultDailyTokenLimit,
+    this.usedTokensToday = 0,
+    this.syncedFromLiveHeaders = false,
+  });
+
+  int get remainingRequestsToday =>
+      (dailyRequestLimit - usedRequestsToday).clamp(0, dailyRequestLimit);
+
+  int get remainingTokensToday =>
+      (dailyTokenLimit - usedTokensToday).clamp(0, dailyTokenLimit);
+
+  double get requestUsageFraction => dailyRequestLimit <= 0
+      ? 0.0
+      : (usedRequestsToday / dailyRequestLimit).clamp(0.0, 1.0);
+
+  double get tokenUsageFraction => dailyTokenLimit <= 0
+      ? 0.0
+      : (usedTokensToday / dailyTokenLimit).clamp(0.0, 1.0);
+
+  /// Fracción de acercamiento al límite gratuito (`0.0` = intacto, `1.0` = límite alcanzado).
+  double get usageFraction => requestUsageFraction >= tokenUsageFraction
+      ? requestUsageFraction
+      : tokenUsageFraction;
+
+  double get remainingFraction => (1.0 - usageFraction).clamp(0.0, 1.0);
+
+  int get usedPercent => (usageFraction * 100).round().clamp(0, 100);
+  int get remainingPercent => (remainingFraction * 100).round().clamp(0, 100);
 }
 
 /// Libro mayor individual por dispositivo (ej. Celular Android o Laptop Windows)
@@ -234,6 +424,11 @@ class DeviceUsageLedger {
   final int dayNanoUsd;
   final int dayPosts;
   final int updatedAtMs;
+  final Map<String, DeviceModelUsageEntry> modelEntries;
+  final String? groqHeaderDayKey;
+  final int? groqHeaderLimitReq;
+  final int? groqHeaderRemainingReq;
+  final int? groqHeaderAtMs;
 
   const DeviceUsageLedger({
     required this.deviceId,
@@ -247,6 +442,11 @@ class DeviceUsageLedger {
     this.dayNanoUsd = 0,
     this.dayPosts = 0,
     required this.updatedAtMs,
+    this.modelEntries = const {},
+    this.groqHeaderDayKey,
+    this.groqHeaderLimitReq,
+    this.groqHeaderRemainingReq,
+    this.groqHeaderAtMs,
   });
 
   Map<String, dynamic> toJson() => {
@@ -261,9 +461,33 @@ class DeviceUsageLedger {
         'd_n': dayNanoUsd,
         'd_p': dayPosts,
         'u_ms': updatedAtMs,
+        if (modelEntries.isNotEmpty)
+          'mdls': {
+            for (final e in modelEntries.entries) e.key: e.value.toJson(),
+          },
+        if (groqHeaderDayKey != null) 'gh_dk': groqHeaderDayKey,
+        if (groqHeaderLimitReq != null) 'gh_lim': groqHeaderLimitReq,
+        if (groqHeaderRemainingReq != null) 'gh_rem': groqHeaderRemainingReq,
+        if (groqHeaderAtMs != null) 'gh_ms': groqHeaderAtMs,
       };
 
   factory DeviceUsageLedger.fromJson(Map<String, dynamic> json) {
+    final parsedModels = <String, DeviceModelUsageEntry>{};
+    final rawMdls = json['mdls'];
+    if (rawMdls is Map) {
+      for (final entry in rawMdls.entries) {
+        final v = entry.value;
+        if (v is Map<String, dynamic>) {
+          parsedModels[entry.key.toString()] =
+              DeviceModelUsageEntry.fromJson(v);
+        } else if (v is Map) {
+          parsedModels[entry.key.toString()] = DeviceModelUsageEntry.fromJson(
+            v.map((k, val) => MapEntry(k.toString(), val)),
+          );
+        }
+      }
+    }
+
     return DeviceUsageLedger(
       deviceId: json['id'] as String? ?? 'unknown',
       deviceLabel: json['lbl'] as String? ?? 'Device',
@@ -276,11 +500,16 @@ class DeviceUsageLedger {
       dayNanoUsd: (json['d_n'] as num?)?.toInt() ?? 0,
       dayPosts: (json['d_p'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['u_ms'] as num?)?.toInt() ?? 0,
+      modelEntries: parsedModels,
+      groqHeaderDayKey: json['gh_dk'] as String?,
+      groqHeaderLimitReq: (json['gh_lim'] as num?)?.toInt(),
+      groqHeaderRemainingReq: (json['gh_rem'] as num?)?.toInt(),
+      groqHeaderAtMs: (json['gh_ms'] as num?)?.toInt(),
     );
   }
 }
 
-/// Resumen unificado (Celular + Laptop + Calibración) listo para mostrarse en la UI de "Hoy".
+/// Resumen unificado (Celular + Laptop + Calibración) listo para mostrarse en la UI de "Hoy" y "Ajustes".
 class ApiUsageSnapshot {
   final int totalNanoUsd;
   final int totalPosts;
@@ -298,6 +527,8 @@ class ApiUsageSnapshot {
   final double? customOutputUsdPerMillion;
   final int syncedDevicesCount;
   final bool isCloudSynced;
+  final List<ModelUsageSummary> modelBreakdown;
+  final GroqFreeQuotaStatus groqFreeQuota;
 
   const ApiUsageSnapshot({
     this.totalNanoUsd = 0,
@@ -316,6 +547,8 @@ class ApiUsageSnapshot {
     this.customOutputUsdPerMillion,
     this.syncedDevicesCount = 1,
     this.isCloudSynced = false,
+    this.modelBreakdown = const [],
+    this.groqFreeQuota = const GroqFreeQuotaStatus(),
   });
 
   String get formattedTotalCents => ApiUsageUnits.formatCents(totalNanoUsd);

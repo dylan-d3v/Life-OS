@@ -18,10 +18,10 @@ class GroqLlmService implements KevLlmService {
 
   static const String _defaultEndpoint =
       'https://api.groq.com/openai/v1/chat/completions';
-  static const String _defaultModel = 'llama-3.3-70b-versatile';
+  static const String _defaultModel = 'openai/gpt-oss-20b';
 
   @override
-  String get providerName => 'Groq Cloud (LLaMA 3.3 70B)';
+  String get providerName => 'Groq Cloud ($model)';
 
   GroqLlmService({
     http.Client? client,
@@ -110,6 +110,7 @@ class GroqLlmService implements KevLlmService {
             provider: 'Groq Cloud',
             model: model,
             responseJson: json,
+            responseHeaders: response.headers,
             fallbackPromptText: '$systemPrompt\n$cleanInput',
             fallbackResponseText: response.body,
             timestamp: now,

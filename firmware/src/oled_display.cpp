@@ -10,7 +10,10 @@ OledDisplay::OledDisplay()
       _wifiConnected(false),
       _wifiRssi(0),
       _batteryPct(100),
-      _onUsbPower(true) {
+      _onUsbPower(true),
+      _activeContrast(0xCF),
+      _sleepContrast(0x8F),
+      _inverted(false) {
 }
 
 OledDisplay::~OledDisplay() {
@@ -84,8 +87,9 @@ bool OledDisplay::begin(bool clearOnInit) {
     }
 
     _display.ssd1306_command(SSD1306_DISPLAYON);
+    _display.invertDisplay(_inverted);
     _display.ssd1306_command(SSD1306_SETCONTRAST);
-    _display.ssd1306_command(0xCF); // Brillo nítido compatible con paneles GME12864 / SSD1315
+    _display.ssd1306_command(_activeContrast);
     _display.setTextColor(SSD1306_WHITE);
     _display.cp437(true);
 
@@ -105,6 +109,25 @@ void OledDisplay::setStatusInfo(bool wifiConnected, int rssi, uint8_t batteryPct
     _wifiRssi = rssi;
     _batteryPct = batteryPct;
     _onUsbPower = onUsbPower;
+}
+
+void OledDisplay::setDisplayConfig(uint8_t activeContrast, uint8_t sleepContrast, bool inverted) {
+    // Piso seguro 0x26 (~15%) para evitar que el panel GME12864 apague los píxeles
+    _activeContrast = (activeContrast < 0x26) ? 0x26 : activeContrast;
+    _sleepContrast = (sleepContrast < 0x26) ? 0x26 : ((sleepContrast > 0xD9) ? 0xD9 : sleepContrast);
+    _inverted = inverted;
+
+    if (_isAvailable) {
+        applyActiveModeSettings();
+    }
+}
+
+void OledDisplay::applyActiveModeSettings() {
+    if (!_isAvailable) return;
+    _display.ssd1306_command(SSD1306_DISPLAYON);
+    _display.invertDisplay(_inverted);
+    _display.ssd1306_command(SSD1306_SETCONTRAST);
+    _display.ssd1306_command(_activeContrast);
 }
 
 void OledDisplay::drawSmartphoneStatusBar() {
@@ -225,7 +248,7 @@ void OledDisplay::drawWrappedBody(int16_t startY, const String& rawText, uint8_t
 
 void OledDisplay::showBootScreen(const char* stepText) {
     if (!_isAvailable) return;
-    _display.dim(false);
+    applyActiveModeSettings();
     _display.clearDisplay();
 
     _display.drawRoundRect(0, 0, 128, 64, 5, SSD1306_WHITE);
@@ -237,7 +260,7 @@ void OledDisplay::showBootScreen(const char* stepText) {
 
 void OledDisplay::showReadyScreen() {
     if (!_isAvailable) return;
-    _display.dim(false);
+    applyActiveModeSettings();
     _display.clearDisplay();
 
     drawSmartphoneStatusBar();
@@ -253,7 +276,7 @@ void OledDisplay::showReadyScreen() {
 
 void OledDisplay::showListeningScreen(uint32_t elapsedMs) {
     if (!_isAvailable) return;
-    _display.dim(false);
+    applyActiveModeSettings();
     _display.clearDisplay();
 
     drawSmartphoneStatusBar();
@@ -281,7 +304,7 @@ void OledDisplay::showListeningScreen(uint32_t elapsedMs) {
 
 void OledDisplay::showProcessingScreen(const char* stepTitle) {
     if (!_isAvailable) return;
-    _display.dim(false);
+    applyActiveModeSettings();
     _display.clearDisplay();
 
     drawSmartphoneStatusBar();
@@ -292,7 +315,7 @@ void OledDisplay::showProcessingScreen(const char* stepTitle) {
 
 void OledDisplay::showResultScreen(bool success, const String& summaryText) {
     if (!_isAvailable) return;
-    _display.dim(false);
+    applyActiveModeSettings();
     _display.clearDisplay();
 
     drawSmartphoneStatusBar();
@@ -327,10 +350,11 @@ void OledDisplay::showDeepSleepClockScreen() {
     drawCenteredLine(54, "Pulsa PTT para activar", 1);
 
     // Nota crítica GME12864 (SSD1315): NO usar _display.dim(true) porque envía contraste=0x00
-    // y apaga por completo los píxeles en este modelo de pantalla. Usamos contraste visible y constante.
+    // y apaga por completo los píxeles en este modelo de pantalla. Usamos _sleepContrast (>=0x26).
     _display.ssd1306_command(SSD1306_DISPLAYON);
+    _display.invertDisplay(_inverted);
     _display.ssd1306_command(SSD1306_SETCONTRAST);
-    _display.ssd1306_command(0x8F);
+    _display.ssd1306_command(_sleepContrast);
     _display.display();
     delay(25); // Asegura que la trama I2C termine antes de que el ESP32 entre en Deep Sleep
 }

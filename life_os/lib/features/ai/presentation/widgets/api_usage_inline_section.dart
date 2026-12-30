@@ -201,6 +201,51 @@ class ApiUsageInlineSection extends ConsumerWidget {
               ),
             ),
           ],
+
+          // 4. Mini-barra de cuota gratuita diaria de Groq si se ha usado Groq hoy o es el activo
+          if (usage.groqFreeQuota.usedRequestsToday > 0 ||
+              providerName.toLowerCase().contains('groq')) ...[
+            const SizedBox(height: 8),
+            Builder(
+              builder: (context) {
+                final q = usage.groqFreeQuota;
+                final barColor = q.usageFraction >= 0.85
+                    ? const Color(0xFFEF4444)
+                    : (q.usageFraction >= 0.60
+                        ? const Color(0xFFF59E0B)
+                        : const Color(0xFF10B981));
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 2,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Cuota gratuita Groq hoy: ${q.usedRequestsToday}/${q.dailyRequestLimit} req (queda ${q.remainingPercent}%)',
+                          style: const TextStyle(
+                            color: Color(0xFFCBD5E1),
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: q.usageFraction,
+                        minHeight: 5,
+                        backgroundColor: const Color(0xFF1E293B),
+                        valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
         ],
       ),
     );

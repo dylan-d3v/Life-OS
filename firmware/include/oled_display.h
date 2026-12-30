@@ -46,6 +46,12 @@ public:
      */
     void setStatusInfo(bool wifiConnected, int rssi, uint8_t batteryPct, bool onUsbPower = true);
 
+    /**
+     * Configura brillo activo, brillo en reloj Deep Sleep e inversión de píxeles
+     * (con piso físico 0x26 para paneles GME12864 / SSD1315).
+     */
+    void setDisplayConfig(uint8_t activeContrast, uint8_t sleepContrast, bool inverted);
+
     // Pantallas del ciclo de vida del asistente
     void showBootScreen(const char* stepText);
     void showReadyScreen();
@@ -65,7 +71,11 @@ private:
     int _wifiRssi;
     uint8_t _batteryPct;
     bool _onUsbPower;
+    uint8_t _activeContrast;
+    uint8_t _sleepContrast;
+    bool _inverted;
 
+    void applyActiveModeSettings();
     void drawSmartphoneStatusBar();
     void drawCenteredLine(int16_t y, const String& text, uint8_t textSize = 1);
     void drawWrappedBody(int16_t startY, const String& text, uint8_t maxLines = 3);

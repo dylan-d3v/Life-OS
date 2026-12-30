@@ -8,6 +8,7 @@ enum NavSection {
   calendar,
   finance,
   projects,
+  satellite,
   settings,
 }
 
@@ -28,6 +29,8 @@ extension NavSectionX on NavSection {
         return 'Finanzas';
       case NavSection.projects:
         return 'Proyectos';
+      case NavSection.satellite:
+        return 'Satélite ESP32';
       case NavSection.settings:
         return 'Ajustes';
     }

@@ -9,13 +9,17 @@ import '../../../core/notifications/notification_service.dart';
 import '../../../core/offline/offline_sync_engine.dart';
 import '../../../core/providers/crypto_providers.dart';
 import '../../../core/providers/supabase_providers.dart';
+import '../../ai/data/api_usage_tracker_service.dart';
+import '../../ai/domain/api_usage_models.dart';
 import '../../ai/presentation/ai_providers.dart';
 import '../../ai/presentation/kev_command_bar_controller.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../calendar/presentation/calendar_provider.dart';
 import '../../finance/presentation/finance_provider.dart';
+import '../../hardware/presentation/esp32_remote_config_provider.dart';
 import '../../notes/presentation/notes_provider.dart';
 import '../../projects/presentation/projects_provider.dart';
+import '../../shell/presentation/navigation_provider.dart';
 import '../../tasks/presentation/tasks_provider.dart';
 import 'settings_provider.dart';
 
@@ -318,6 +322,523 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
         ),
       );
     }
+  }
+
+  Widget _buildKevAiModelsAndQuotaSection(AppSettingsState appSettings) {
+    final avail = ref.watch(aiProviderAvailabilityProvider);
+    final usage = ref.watch(apiUsageProvider);
+    final esp32Cfg = ref.watch(esp32RemoteConfigProvider).publishedConfig;
+    final quota = usage.groqFreeQuota;
+    final isGroqDefault =
+        appSettings.defaultLlmProvider == KevLlmProviderPreference.groq;
+
+    final primaryModelName =
+        isGroqDefault ? avail.groqModel : avail.geminiModel;
+    final primaryProviderLabel = isGroqDefault
+        ? 'Groq Cloud • Gratis'
+        : 'Google Gemini • Pagado';
+    final fallbackModelName =
+        isGroqDefault ? avail.geminiModel : avail.groqModel;
+    final fallbackProviderLabel = isGroqDefault
+        ? 'Google Gemini • Pagado'
+        : 'Groq Cloud • Gratis';
+
+    final Color quotaBarColor = quota.usageFraction >= 0.85
+        ? const Color(0xFFEF4444)
+        : (quota.usageFraction >= 0.60
+            ? const Color(0xFFF59E0B)
+            : const Color(0xFF10B981));
+
+    // Construir lista completa de contabilidad por modelo asegurando que aparezcan ambos modelos base
+    final Map<String, ModelUsageSummary> breakdownMap = {
+      avail.geminiModel: ModelUsageSummary(
+        model: avail.geminiModel,
+        providerLabel: 'Google Gemini',
+        isFreeTier: false,
+      ),
+      avail.groqModel: ModelUsageSummary(
+        model: avail.groqModel,
+        providerLabel: 'Groq Cloud',
+        isFreeTier: true,
+      ),
+    };
+    for (final item in usage.modelBreakdown) {
+      breakdownMap[item.model] = item;
+    }
+    final modelRows = breakdownMap.values.toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1. Selector de LLM predeterminado (Móvil + Windows)
+        const Text(
+          'Motor LLM predeterminado de Kev (App Móvil y Windows)',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Elige qué proveedor procesa primero tus órdenes en la app.',
+          style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            ChoiceChip(
+              key: const Key('llm_provider_chip_gemini'),
+              label: Text('Google Gemini (${avail.geminiModel}) • Pagado'),
+              selected: !isGroqDefault,
+              selectedColor: const Color(0xFF0284C7),
+              backgroundColor: const Color(0xFF0F172A),
+              labelStyle: TextStyle(
+                color: !isGroqDefault ? Colors.white : const Color(0xFF94A3B8),
+                fontSize: 12,
+                fontWeight:
+                    !isGroqDefault ? FontWeight.w600 : FontWeight.normal,
+              ),
+              onSelected: (_) {
+                ref
+                    .read(appSettingsProvider.notifier)
+                    .setDefaultLlmProvider(KevLlmProviderPreference.gemini);
+              },
+            ),
+            ChoiceChip(
+              key: const Key('llm_provider_chip_groq'),
+              label: Text('Groq Cloud (${avail.groqModel}) • Gratis'),
+              selected: isGroqDefault,
+              selectedColor: const Color(0xFF059669),
+              backgroundColor: const Color(0xFF0F172A),
+              labelStyle: TextStyle(
+                color: isGroqDefault ? Colors.white : const Color(0xFF94A3B8),
+                fontSize: 12,
+                fontWeight:
+                    isGroqDefault ? FontWeight.w600 : FontWeight.normal,
+              ),
+              onSelected: (_) {
+                ref
+                    .read(appSettingsProvider.notifier)
+                    .setDefaultLlmProvider(KevLlmProviderPreference.groq);
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        // 2. Switch de Fallback Automático Bidireccional (Groq <-> Gemini)
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Fallback automático de IA (Groq ⇄ Gemini)',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    isGroqDefault
+                        ? 'Si Groq agota su límite gratuito (429) o falla, salta automáticamente a tu API pagada de Gemini (${avail.geminiModel}).'
+                        : 'Si Gemini falla o alcanza límite, salta automáticamente a Groq (${avail.groqModel}, gratis).',
+                    style: const TextStyle(
+                      color: Color(0xFF94A3B8),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Switch(
+              key: const Key('kev_llm_fallback_switch'),
+              value: appSettings.llmFallbackEnabled,
+              activeTrackColor: const Color(0xFF6366F1),
+              onChanged: (enabled) {
+                ref
+                    .read(appSettingsProvider.notifier)
+                    .setLlmFallbackEnabled(enabled);
+              },
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        // 3. Barra visual de cuota gratuita de Groq + Contabilidad por modelo usado
+        Container(
+          key: const Key('groq_free_quota_bar_card'),
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFF334155)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.speed_rounded,
+                        size: 16,
+                        color: Color(0xFF34D399),
+                      ),
+                      SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          'Límite Diario Gratuito de Groq',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: quotaBarColor.withAlpha(140)),
+                    ),
+                    child: Text(
+                      'Disponible: ${quota.remainingPercent}% (${quota.remainingRequestsToday}/${quota.dailyRequestLimit} req)',
+                      key: const Key('groq_quota_remaining_badge'),
+                      style: TextStyle(
+                        color: quotaBarColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  key: const Key('groq_free_quota_progress_bar'),
+                  value: quota.usageFraction,
+                  minHeight: 8,
+                  backgroundColor: const Color(0xFF1E293B),
+                  valueColor: AlwaysStoppedAnimation<Color>(quotaBarColor),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Usado hoy: ${quota.usedRequestsToday}/${quota.dailyRequestLimit} peticiones • ${quota.usedTokensToday}/${quota.dailyTokenLimit} tokens'
+                '${quota.syncedFromLiveHeaders ? " • Sincronizado con cabeceras de Groq" : ""}',
+                style: const TextStyle(
+                  color: Color(0xFF94A3B8),
+                  fontSize: 11.5,
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Divider(color: Color(0xFF1E293B), height: 1),
+              const SizedBox(height: 10),
+              const Text(
+                'Contabilidad de API por Modelo Usado:',
+                key: Key('per_model_accounting_section'),
+                style: TextStyle(
+                  color: Color(0xFFCBD5E1),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final m in modelRows)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            m.isFreeTier
+                                ? Icons.bolt_rounded
+                                : Icons.paid_outlined,
+                            size: 14,
+                            color: m.isFreeTier
+                                ? const Color(0xFF34D399)
+                                : const Color(0xFFFBBF24),
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              m.model,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        'Hoy: ${m.todayPosts} POSTs (${m.todayTokens} tok) • Total: ${m.totalPosts} • ${m.formattedTotalCents}',
+                        style: TextStyle(
+                          color: m.isFreeTier
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFFFBBF24),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 4. Lista actual no editable (solo lectura) de todos los modelos activos en Life-OS
+        Container(
+          key: const Key('active_ai_models_readonly_list'),
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0F172A),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFF334155)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.memory_rounded,
+                        size: 16,
+                        color: Color(0xFF38BDF8),
+                      ),
+                      SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          'Modelos de IA en Uso (Software y ESP32)',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFF334155)),
+                    ),
+                    child: const Text(
+                      'Solo lectura',
+                      style: TextStyle(
+                        color: Color(0xFF94A3B8),
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'APP SOFTWARE (WINDOWS Y ANDROID)',
+                style: TextStyle(
+                  color: Color(0xFF38BDF8),
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 6),
+              _buildReadOnlyModelRow(
+                role: 'Cerebro Kev (Principal)',
+                model: primaryModelName,
+                badge: primaryProviderLabel,
+                badgeColor: const Color(0xFF38BDF8),
+              ),
+              _buildReadOnlyModelRow(
+                role: 'Cerebro Kev (Fallback)',
+                model: fallbackModelName,
+                badge: appSettings.llmFallbackEnabled
+                    ? 'Activo ($fallbackProviderLabel)'
+                    : 'Desactivado',
+                badgeColor: appSettings.llmFallbackEnabled
+                    ? const Color(0xFF34D399)
+                    : const Color(0xFF64748B),
+              ),
+              const SizedBox(height: 8),
+              const Divider(color: Color(0xFF1E293B), height: 1),
+              const SizedBox(height: 8),
+              const Text(
+                'SATÉLITE HARDWARE (ESP32 — CAMINO A)',
+                style: TextStyle(
+                  color: Color(0xFF818CF8),
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 6),
+              _buildReadOnlyModelRow(
+                role: 'Voz a Texto (STT)',
+                model: 'whisper-large-v3-turbo',
+                badge: 'Groq Cloud • Gratis',
+                badgeColor: const Color(0xFF34D399),
+              ),
+              _buildReadOnlyModelRow(
+                role: 'Cerebro Kev (Principal)',
+                model: esp32Cfg.primaryModelName,
+                badge: esp32Cfg.isGroqPrimary
+                    ? 'Groq Cloud • Gratis'
+                    : 'Google Gemini • Pagado',
+                badgeColor: esp32Cfg.isGroqPrimary
+                    ? const Color(0xFF34D399)
+                    : const Color(0xFF38BDF8),
+              ),
+              _buildReadOnlyModelRow(
+                role: 'Cerebro Kev (Fallback)',
+                model: esp32Cfg.fallbackModelName,
+                badge: esp32Cfg.llmFallbackEnabled
+                    ? (esp32Cfg.isGroqPrimary
+                        ? 'Activo (Google Gemini)'
+                        : 'Activo (Groq Cloud)')
+                    : 'Desactivado',
+                badgeColor: esp32Cfg.llmFallbackEnabled
+                    ? const Color(0xFF38BDF8)
+                    : const Color(0xFF64748B),
+              ),
+              _buildReadOnlyModelRow(
+                role: 'Confirmación Voz (TTS)',
+                model: esp32Cfg.ttsEnabled
+                    ? 'gemini-2.5-flash-preview-tts (${esp32Cfg.ttsVoice})'
+                    : 'Desactivado (Solo tonos)',
+                badge: esp32Cfg.ttsEnabled
+                    ? 'Google Gemini • 24 kHz'
+                    : 'Tonos + OLED',
+                badgeColor: esp32Cfg.ttsEnabled
+                    ? const Color(0xFFFBBF24)
+                    : const Color(0xFF94A3B8),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton.icon(
+                  key: const Key('open_esp32_remote_config_from_settings_btn'),
+                  onPressed: () {
+                    ref
+                        .read(activeSectionProvider.notifier)
+                        .select(NavSection.satellite);
+                  },
+                  icon: const Icon(Icons.developer_board_rounded, size: 15),
+                  label: const Text('Abrir Control Remoto ESP32'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF818CF8),
+                    side: const BorderSide(color: Color(0xFF334155)),
+                    textStyle: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildReadOnlyModelRow({
+    required String role,
+    required String model,
+    required String badge,
+    required Color badgeColor,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 3,
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            '$role:',
+            style: const TextStyle(
+              color: Color(0xFFCBD5E1),
+              fontSize: 12,
+            ),
+          ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 3,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                model,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontFamily: 'monospace',
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1E293B),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  badge,
+                  style: TextStyle(
+                    color: badgeColor,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   void _copyToClipboard(String label, String value) {
@@ -1455,6 +1976,12 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 16),
+                  const Divider(color: Color(0xFF334155), height: 1),
+                  const SizedBox(height: 16),
+
+                  // ── Subsección: Motor LLM Predeterminado, Fallback, Barra de Cuota Groq y Catálogo ──
+                  _buildKevAiModelsAndQuotaSection(appSettings),
                 ],
               ),
             ),

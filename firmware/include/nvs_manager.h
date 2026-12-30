@@ -68,6 +68,33 @@ public:
     float getMicGain();
     void setMicGain(float gain);
 
+    // Parámetros de Configuración Remota del Satélite ESP32
+    int getRemoteConfigVersion();
+    uint8_t getOledBrightnessPct();
+    uint8_t getOledSleepBrightnessPct();
+    bool getOledInverted();
+    bool getTtsEnabled();
+    String getTtsVoice();
+    String getLlmDefaultProvider();
+    bool getLlmFallbackEnabled();
+    String getGroqModel();
+    String getGeminiModel();
+    uint16_t getInactivitySleepSec();
+
+    void saveRemoteConfigParams(int version,
+                                float speakerVol,
+                                float micGain,
+                                bool ttsEnabled,
+                                const String& ttsVoice,
+                                uint8_t oledBrightnessPct,
+                                uint8_t oledSleepBrightnessPct,
+                                bool oledInverted,
+                                const String& llmDefaultProvider,
+                                bool llmFallbackEnabled,
+                                const String& groqModel,
+                                const String& geminiModel,
+                                uint16_t sleepSec);
+
     /**
      * Comprueba si hay credenciales Wi-Fi guardadas en NVS.
      */
@@ -84,6 +111,8 @@ private:
 
     String getStringSafe(const char* key, const char* defaultValue);
     float getFloatSafe(const char* key, float defaultValue);
+    int getIntSafe(const char* key, int defaultValue);
+    bool getBoolSafe(const char* key, bool defaultValue);
 
     static const char* NVS_NAMESPACE;
 };

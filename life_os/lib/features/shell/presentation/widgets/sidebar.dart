@@ -145,6 +145,14 @@ class Sidebar extends ConsumerWidget {
                 const SizedBox(height: 16),
                 _buildNavItem(
                   ref: ref,
+                  section: NavSection.satellite,
+                  icon: Icons.developer_board_rounded,
+                  label: 'Satélite ESP32',
+                  isActive: activeSection == NavSection.satellite,
+                  isCollapsed: isCollapsed,
+                ),
+                _buildNavItem(
+                  ref: ref,
                   section: NavSection.settings,
                   icon: Icons.settings_outlined,
                   label: 'Ajustes',

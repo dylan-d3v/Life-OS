@@ -46,6 +46,22 @@ float NvsManager::getFloatSafe(const char* key, float defaultValue) {
     return _prefs.getFloat(key, defaultValue);
 }
 
+int NvsManager::getIntSafe(const char* key, int defaultValue) {
+    if (!_isOpened) begin();
+    if (!_prefs.isKey(key)) {
+        return defaultValue;
+    }
+    return _prefs.getInt(key, defaultValue);
+}
+
+bool NvsManager::getBoolSafe(const char* key, bool defaultValue) {
+    if (!_isOpened) begin();
+    if (!_prefs.isKey(key)) {
+        return defaultValue;
+    }
+    return _prefs.getBool(key, defaultValue);
+}
+
 String NvsManager::getWifiSSID() {
     return getStringSafe("wifi_ssid", WIFI_DEFAULT_SSID);
 }
@@ -170,6 +186,88 @@ void NvsManager::setMicGain(float gain) {
     if (gain < 0.5f) gain = 0.5f;
     if (gain > 25.0f) gain = 25.0f;
     _prefs.putFloat("mic_gain", gain);
+}
+
+int NvsManager::getRemoteConfigVersion() {
+    return getIntSafe("rc_ver", 0);
+}
+
+uint8_t NvsManager::getOledBrightnessPct() {
+    int v = getIntSafe("rc_obr", 81);
+    if (v < 15) v = 15;
+    if (v > 100) v = 100;
+    return (uint8_t)v;
+}
+
+uint8_t NvsManager::getOledSleepBrightnessPct() {
+    int v = getIntSafe("rc_osbr", 56);
+    if (v < 15) v = 15;
+    if (v > 85) v = 85;
+    return (uint8_t)v;
+}
+
+bool NvsManager::getOledInverted() {
+    return getBoolSafe("rc_oinv", false);
+}
+
+bool NvsManager::getTtsEnabled() {
+    return getBoolSafe("rc_tts", true);
+}
+
+String NvsManager::getTtsVoice() {
+    return getStringSafe("rc_ttsv", "Kore");
+}
+
+String NvsManager::getLlmDefaultProvider() {
+    return getStringSafe("rc_ldef", "groq");
+}
+
+bool NvsManager::getLlmFallbackEnabled() {
+    return getBoolSafe("rc_lfb", true);
+}
+
+String NvsManager::getGroqModel() {
+    return getStringSafe("rc_gm", "openai/gpt-oss-20b");
+}
+
+String NvsManager::getGeminiModel() {
+    return getStringSafe("rc_gmm", "gemini-3.6-flash");
+}
+
+uint16_t NvsManager::getInactivitySleepSec() {
+    int v = getIntSafe("rc_slp", 30);
+    if (v < 15) v = 15;
+    if (v > 120) v = 120;
+    return (uint16_t)v;
+}
+
+void NvsManager::saveRemoteConfigParams(int version,
+                                        float speakerVol,
+                                        float micGain,
+                                        bool ttsEnabled,
+                                        const String& ttsVoice,
+                                        uint8_t oledBrightnessPct,
+                                        uint8_t oledSleepBrightnessPct,
+                                        bool oledInverted,
+                                        const String& llmDefaultProvider,
+                                        bool llmFallbackEnabled,
+                                        const String& groqModel,
+                                        const String& geminiModel,
+                                        uint16_t sleepSec) {
+    if (!_isOpened) begin();
+    _prefs.putInt("rc_ver", version);
+    _prefs.putFloat("vol", speakerVol);
+    _prefs.putFloat("mic_gain", micGain);
+    _prefs.putBool("rc_tts", ttsEnabled);
+    _prefs.putString("rc_ttsv", ttsVoice);
+    _prefs.putInt("rc_obr", (int)oledBrightnessPct);
+    _prefs.putInt("rc_osbr", (int)oledSleepBrightnessPct);
+    _prefs.putBool("rc_oinv", oledInverted);
+    _prefs.putString("rc_ldef", llmDefaultProvider);
+    _prefs.putBool("rc_lfb", llmFallbackEnabled);
+    _prefs.putString("rc_gm", groqModel);
+    _prefs.putString("rc_gmm", geminiModel);
+    _prefs.putInt("rc_slp", (int)sleepSec);
 }
 
 bool NvsManager::hasWifiConfigured() {

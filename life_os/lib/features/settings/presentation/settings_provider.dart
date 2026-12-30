@@ -3,6 +3,34 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/notifications/android_system_bridge.dart';
 
+/// Proveedor LLM predeterminado seleccionable por el usuario en Ajustes (Opción A: Gemini por defecto).
+enum KevLlmProviderPreference {
+  gemini('gemini', 'Google Gemini', 'gemini-3.6-flash', isFreeTier: false),
+  groq('groq', 'Groq Cloud', 'openai/gpt-oss-20b', isFreeTier: true);
+
+  final String key;
+  final String displayName;
+  final String defaultModel;
+  final bool isFreeTier;
+
+  const KevLlmProviderPreference(
+    this.key,
+    this.displayName,
+    this.defaultModel, {
+    required this.isFreeTier,
+  });
+
+  KevLlmProviderPreference get fallbackCounterpart =>
+      this == KevLlmProviderPreference.gemini
+          ? KevLlmProviderPreference.groq
+          : KevLlmProviderPreference.gemini;
+
+  static KevLlmProviderPreference fromKey(String? raw) {
+    if (raw == 'groq') return KevLlmProviderPreference.groq;
+    return KevLlmProviderPreference.gemini;
+  }
+}
+
 /// Preferencias configurables del sistema por dispositivo (Fase 4 y Fase 5 - F1).
 class AppSettingsState {
   final bool kevFabVisible;
@@ -14,6 +42,8 @@ class AppSettingsState {
   final String notificationTone;
   final bool biometricAppLockEnabled;
   final int biometricLockGraceMinutes;
+  final KevLlmProviderPreference defaultLlmProvider;
+  final bool llmFallbackEnabled;
 
   const AppSettingsState({
     this.kevFabVisible = true,
@@ -25,6 +55,8 @@ class AppSettingsState {
     this.notificationTone = 'default',
     this.biometricAppLockEnabled = false,
     this.biometricLockGraceMinutes = 5,
+    this.defaultLlmProvider = KevLlmProviderPreference.gemini,
+    this.llmFallbackEnabled = true,
   });
 
   String get formattedReminderTime =>
@@ -47,6 +79,8 @@ class AppSettingsState {
     String? notificationTone,
     bool? biometricAppLockEnabled,
     int? biometricLockGraceMinutes,
+    KevLlmProviderPreference? defaultLlmProvider,
+    bool? llmFallbackEnabled,
   }) {
     return AppSettingsState(
       kevFabVisible: kevFabVisible ?? this.kevFabVisible,
@@ -62,6 +96,8 @@ class AppSettingsState {
           biometricAppLockEnabled ?? this.biometricAppLockEnabled,
       biometricLockGraceMinutes:
           biometricLockGraceMinutes ?? this.biometricLockGraceMinutes,
+      defaultLlmProvider: defaultLlmProvider ?? this.defaultLlmProvider,
+      llmFallbackEnabled: llmFallbackEnabled ?? this.llmFallbackEnabled,
     );
   }
 }
@@ -84,6 +120,10 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
       'life_os_setting_biometric_app_lock_enabled';
   static const String kBiometricLockGraceMinutesKey =
       'life_os_setting_biometric_lock_grace_minutes';
+  static const String kKevDefaultLlmKey =
+      'life_os_setting_kev_default_llm';
+  static const String kKevLlmFallbackEnabledKey =
+      'life_os_setting_kev_llm_fallback_enabled';
 
   StreamSubscription<bool>? _nativeBubbleSub;
 
@@ -119,6 +159,10 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
             prefs.getBool(kBiometricAppLockEnabledKey) ?? false,
         biometricLockGraceMinutes:
             prefs.getInt(kBiometricLockGraceMinutesKey) ?? 5,
+        defaultLlmProvider: KevLlmProviderPreference.fromKey(
+          prefs.getString(kKevDefaultLlmKey),
+        ),
+        llmFallbackEnabled: prefs.getBool(kKevLlmFallbackEnabledKey) ?? true,
       );
     } catch (_) {}
   }
@@ -197,6 +241,22 @@ class AppSettingsNotifier extends Notifier<AppSettingsState> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setInt(kBiometricLockGraceMinutesKey, minutes);
+    } catch (_) {}
+  }
+
+  Future<void> setDefaultLlmProvider(KevLlmProviderPreference provider) async {
+    state = state.copyWith(defaultLlmProvider: provider);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(kKevDefaultLlmKey, provider.key);
+    } catch (_) {}
+  }
+
+  Future<void> setLlmFallbackEnabled(bool enabled) async {
+    state = state.copyWith(llmFallbackEnabled: enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(kKevLlmFallbackEnabledKey, enabled);
     } catch (_) {}
   }
 }

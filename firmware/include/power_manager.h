@@ -55,6 +55,8 @@ public:
     void enterDeepSleep(uint32_t timerWakeupSeconds = 0);
 
     uint32_t getInactivityElapsedMs() const;
+    void setInactivityTimeoutMs(uint32_t timeoutMs);
+    uint32_t getInactivityTimeoutMs() const { return _inactivityTimeoutMs; }
 
 private:
     uint8_t _batteryPin;

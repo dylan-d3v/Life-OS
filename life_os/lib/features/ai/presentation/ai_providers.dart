@@ -6,9 +6,11 @@ import '../../calendar/presentation/calendar_provider.dart';
 import '../../finance/presentation/finance_provider.dart';
 import '../../notes/presentation/notes_provider.dart';
 import '../../projects/presentation/projects_provider.dart';
+import '../../settings/presentation/settings_provider.dart';
 import '../../tasks/presentation/tasks_provider.dart';
 import '../data/api_usage_tracker_service.dart';
 import '../data/daily_briefing_service.dart';
+import '../data/fallback_llm_service.dart';
 import '../data/gemini_llm_service.dart';
 import '../data/groq_llm_service.dart';
 import '../data/kev_action_dispatcher.dart';
@@ -16,56 +18,116 @@ import '../data/kev_llm_service.dart';
 import '../data/mock_llm_service.dart';
 import '../domain/daily_briefing.dart';
 
-/// Proveedor del servicio de inferencia de Kev.
-///
-/// Prioridad de conexión:
-/// 1. Si `GEMINI_API_KEY` está configurada en `.env`, utiliza Google Gemini API (AI Studio).
-/// 2. Si `GROQ_API_KEY` está configurada en `.env`, utiliza Groq Cloud API (LLaMA 3.3).
-/// 3. De lo contrario, provee [MockLlmService] como respaldo funcional local offline.
-final kevLlmServiceProvider = Provider<KevLlmService>((ref) {
-  // 1. Google Gemini (Google AI Studio)
+/// Disponibilidad de claves y nombres de modelos configurados en `.env`.
+class AiProviderAvailability {
+  final bool hasGeminiKey;
+  final bool hasGroqKey;
+  final String geminiModel;
+  final String groqModel;
+
+  const AiProviderAvailability({
+    required this.hasGeminiKey,
+    required this.hasGroqKey,
+    required this.geminiModel,
+    required this.groqModel,
+  });
+}
+
+final aiProviderAvailabilityProvider = Provider<AiProviderAvailability>((ref) {
   String? geminiKey;
+  String? groqKey;
+  String geminiModel = 'gemini-3.6-flash';
+
   try {
     geminiKey = dotenv.env['GEMINI_API_KEY'];
-  } catch (_) {
-    geminiKey = null;
-  }
+    groqKey = dotenv.env['GROQ_API_KEY'];
+    final customGeminiModel = dotenv.env['GEMINI_MODEL'];
+    if (customGeminiModel != null && customGeminiModel.trim().isNotEmpty) {
+      geminiModel = customGeminiModel.trim();
+    }
+  } catch (_) {}
 
-  if (geminiKey != null &&
+  final validGemini = geminiKey != null &&
       geminiKey.isNotEmpty &&
-      geminiKey != 'your-gemini-api-key-here') {
-    debugPrint('✨ [Kev AI] Conectado a Google Gemini API');
-    return GeminiLlmService(
-      apiKey: geminiKey,
-      onUsageRecorded: (event) {
-        ref.read(apiUsageProvider.notifier).recordPostUsage(event);
-      },
-    );
-  }
+      geminiKey != 'your-gemini-api-key-here';
+  final validGroq = groqKey != null &&
+      groqKey.isNotEmpty &&
+      groqKey != 'your-groq-api-key-here';
 
-  // 2. Groq Cloud (LLaMA 3.3)
+  return AiProviderAvailability(
+    hasGeminiKey: validGemini,
+    hasGroqKey: validGroq,
+    geminiModel: geminiModel,
+    groqModel: 'openai/gpt-oss-20b',
+  );
+});
+
+/// Proveedor del servicio de inferencia de Kev con soporte de LLM predeterminado
+/// seleccionable en Ajustes y Fallback automático bidireccional (`Groq ⇄ Gemini`).
+final kevLlmServiceProvider = Provider<KevLlmService>((ref) {
+  final settings = ref.watch(appSettingsProvider);
+
+  String? geminiKey;
   String? groqKey;
   try {
+    geminiKey = dotenv.env['GEMINI_API_KEY'];
     groqKey = dotenv.env['GROQ_API_KEY'];
-  } catch (_) {
-    groqKey = null;
-  }
+  } catch (_) {}
 
-  if (groqKey != null &&
+  final validGemini = geminiKey != null &&
+      geminiKey.isNotEmpty &&
+      geminiKey != 'your-gemini-api-key-here';
+  final validGroq = groqKey != null &&
       groqKey.isNotEmpty &&
-      groqKey != 'your-groq-api-key-here') {
-    debugPrint('🚀 [Kev AI] Conectado a Groq Cloud API (LLaMA 3.3 70B)');
-    return GroqLlmService(
-      apiKey: groqKey,
-      onUsageRecorded: (event) {
-        ref.read(apiUsageProvider.notifier).recordPostUsage(event);
-      },
-    );
+      groqKey != 'your-groq-api-key-here';
+
+  void recordUsage(event) {
+    ref.read(apiUsageProvider.notifier).recordPostUsage(event);
   }
 
-  // 3. Mock Local
-  debugPrint('📦 [Kev AI] Sin claves de API configuradas -> Modo Mock Local (Offline)');
-  return MockLlmService();
+  final KevLlmService? geminiService = validGemini
+      ? GeminiLlmService(
+          apiKey: geminiKey,
+          onUsageRecorded: recordUsage,
+        )
+      : null;
+
+  final KevLlmService? groqService = validGroq
+      ? GroqLlmService(
+          apiKey: groqKey,
+          onUsageRecorded: recordUsage,
+        )
+      : null;
+
+  if (geminiService == null && groqService == null) {
+    debugPrint(
+        '📦 [Kev AI] Sin claves de API configuradas -> Modo Mock Local (Offline)');
+    return MockLlmService();
+  }
+
+  final preferGroq =
+      settings.defaultLlmProvider == KevLlmProviderPreference.groq;
+  final KevLlmService? primary = preferGroq ? groqService : geminiService;
+  final KevLlmService? secondary = preferGroq ? geminiService : groqService;
+
+  if (primary != null && secondary != null) {
+    if (settings.llmFallbackEnabled) {
+      debugPrint(
+        '🛡️ [Kev AI] Primario: ${primary.providerName} -> Fallback activo: ${secondary.providerName}',
+      );
+      return FallbackLlmService(
+        primary: primary,
+        fallback: secondary,
+      );
+    }
+    debugPrint('🎯 [Kev AI] Primario exclusivo (sin fallback): ${primary.providerName}');
+    return primary;
+  }
+
+  // Solo una de las dos API keys está disponible en `.env`
+  final singleAvailable = primary ?? secondary!;
+  debugPrint('✨ [Kev AI] Conectado a único proveedor disponible: ${singleAvailable.providerName}');
+  return singleAvailable;
 });
 
 /// Retorna el nombre del motor de inferencia activo para visualización en la UI.

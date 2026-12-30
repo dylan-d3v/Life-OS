@@ -32,6 +32,14 @@ void TtsService::configureGemini(const String& geminiApiKey, const String& model
     }
 }
 
+void TtsService::setVoice(const String& voice) {
+    String clean = voice;
+    clean.trim();
+    if (clean.length() > 0) {
+        _geminiVoice = clean;
+    }
+}
+
 String TtsService::escapeJson(const String& str) {
     String out;
     out.reserve(str.length() + 8);

@@ -41,6 +41,19 @@ public:
     void configureFallbackGemini(const String& geminiApiKey,
                                  const String& model = "gemini-3.6-flash");
 
+    /**
+     * Actualiza en caliente la política remota de enrutamiento LLM (Groq vs Gemini,
+     * fallback ON/OFF y nombres de modelo personalizados).
+     */
+    void setRoutingPolicy(bool preferGeminiDefault,
+                          bool fallbackEnabled,
+                          const String& groqModel,
+                          const String& geminiModel);
+
+    String getActivePrimaryModel() const {
+        return _preferGeminiDefault ? _geminiModel : _model;
+    }
+
     bool hasGeminiFallback() const { return _geminiApiKey.length() > 15; }
 
     /**
@@ -61,6 +74,8 @@ private:
     String _model;
     String _geminiApiKey;
     String _geminiModel;
+    bool _preferGeminiDefault;
+    bool _fallbackEnabled;
     CryptoService* _crypto;
     SupabaseClientService* _supabase;
     int _lastHttpCode;

@@ -14,6 +14,7 @@ import '../../notes/presentation/notes_view.dart';
 import '../../calendar/presentation/calendar_view.dart';
 import '../../finance/presentation/finance_view.dart';
 import '../../projects/presentation/projects_view.dart';
+import '../../hardware/presentation/esp32_remote_config_view.dart';
 import '../../settings/presentation/settings_provider.dart';
 import '../../settings/presentation/settings_view.dart';
 
@@ -211,6 +212,8 @@ class DesktopScaffold extends ConsumerWidget {
         return const FinanceView();
       case NavSection.projects:
         return const ProjectsView();
+      case NavSection.satellite:
+        return const Esp32RemoteConfigView();
       case NavSection.settings:
         return const SettingsView();
     }

@@ -32,6 +32,9 @@ public:
                          const String& model = "gemini-2.5-flash-preview-tts",
                          const String& voice = "Kore");
 
+    void setVoice(const String& voice);
+    String getVoice() const { return _geminiVoice; }
+
     bool hasGeminiConfigured() const { return _geminiApiKey.length() > 15; }
 
     /**

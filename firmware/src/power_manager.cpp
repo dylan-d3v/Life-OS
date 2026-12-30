@@ -73,6 +73,12 @@ uint32_t PowerManager::getInactivityElapsedMs() const {
     return (uint32_t)(millis() - _lastActivityTime);
 }
 
+void PowerManager::setInactivityTimeoutMs(uint32_t timeoutMs) {
+    if (timeoutMs < 15000UL) timeoutMs = 15000UL;
+    if (timeoutMs > 120000UL) timeoutMs = 120000UL;
+    _inactivityTimeoutMs = timeoutMs;
+}
+
 void PowerManager::enterDeepSleep(uint32_t timerWakeupSeconds) {
     Serial.println(F("[POWER] Entrando en modo reposo ultra profundo (Deep Sleep)..."));
     Serial.flush();

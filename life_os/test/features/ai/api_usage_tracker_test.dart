@@ -158,5 +158,64 @@ void main() {
       // 2.50 ¢ (Android) + 3.50 ¢ (Windows) = 6.00 ¢ exactos
       expect(ApiUsageUnits.formatCents(combinedNano), equals('6.00 ¢'));
     });
+
+    test(
+        'Contabiliza Groq (openai/gpt-oss-20b) a 0.00 ¢ y actualiza la barra de cuota gratuita diaria con cabeceras x-ratelimit-*',
+        () async {
+      final now = DateTime(2026, 12, 25, 18, 0);
+      final tracker = ApiUsageTrackerService(
+        encryptionService: encryptionService,
+        vault: vault,
+        nowProvider: () => now,
+      );
+
+      // 1. Registrar primero un POST pagado en Gemini (0.021 ¢)
+      final geminiEvent = ApiPostUsageEvent(
+        provider: 'Google Gemini',
+        model: 'gemini-3.6-flash',
+        promptTokens: 1000,
+        completionTokens: 100,
+        timestamp: now,
+      );
+      await tracker.recordPost(geminiEvent);
+
+      // 2. Registrar un POST gratuito en Groq con cabeceras reales de rate limit (quedan 75 de 100 req)
+      final groqEvent = ApiPostUsageEvent.fromHttpJson(
+        provider: 'Groq Cloud',
+        model: 'openai/gpt-oss-20b',
+        responseJson: const {
+          'usage': {'prompt_tokens': 800, 'completion_tokens': 60},
+        },
+        responseHeaders: const {
+          'x-ratelimit-limit-requests': '100',
+          'x-ratelimit-remaining-requests': '75',
+        },
+        fallbackPromptText: '',
+        fallbackResponseText: '',
+        timestamp: now,
+      );
+      final snap = await tracker.recordPost(groqEvent);
+
+      // El gasto monetario total sigue siendo exactamente 0.021 ¢ (Groq no suma centavos ficticios)
+      expect(snap.formattedTotalCents, equals('0.021 ¢'));
+      expect(snap.totalPosts, equals(2));
+
+      // Desglose por modelo incluye ambos modelos separados
+      expect(snap.modelBreakdown.length, equals(2));
+      final groqSummary = snap.modelBreakdown
+          .firstWhere((m) => m.model == 'openai/gpt-oss-20b');
+      expect(groqSummary.isFreeTier, isTrue);
+      expect(groqSummary.todayPosts, equals(1));
+      expect(groqSummary.todayTokens, equals(860));
+      expect(groqSummary.formattedTotalCents, equals('Gratis (0.00 ¢)'));
+
+      // Cuota diaria de Groq refleja 25 usadas / 75 disponibles (25% barra, 75% restante)
+      expect(snap.groqFreeQuota.dailyRequestLimit, equals(100));
+      expect(snap.groqFreeQuota.usedRequestsToday, equals(25));
+      expect(snap.groqFreeQuota.remainingRequestsToday, equals(75));
+      expect(snap.groqFreeQuota.remainingPercent, equals(75));
+      expect(snap.groqFreeQuota.usageFraction, closeTo(0.25, 0.001));
+      expect(snap.groqFreeQuota.syncedFromLiveHeaders, isTrue);
+    });
   });
 }
