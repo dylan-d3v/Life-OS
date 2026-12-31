@@ -15,6 +15,7 @@
 #include "supabase_client.h"
 #include "kev_autonomous_service.h"
 #include "remote_config_service.h"
+#include "celebration_service.h"
 
 /**
  * =============================================================================
@@ -37,6 +38,7 @@ CryptoService cryptoService;
 SupabaseClientService supabaseClient;
 KevAutonomousService kevAutonomous;
 RemoteConfigService remoteConfigService;
+CelebrationService celebrationService;
 SttService sttService;
 KevBridgeService kevBridge;
 TtsService ttsService;
@@ -96,6 +98,18 @@ void setup() {
             nvsManager.getOledInverted()
         );
         if (oledDisplay.begin(false)) {
+            // Verificar si el reloj RTC acaba de marcar las 00:00 del 1 de enero (Año Nuevo)
+            int newYearTarget = 0;
+            if (CelebrationService::shouldTriggerMidnightNewYear(nvsManager, newYearTarget)) {
+                Serial.begin(115200);
+                delay(80);
+                nvsManager.setLastCelebratedNewYear(newYearTarget);
+                if (audioPlayer.begin()) {
+                    audioPlayer.setVolume(nvsManager.getVolume());
+                }
+                celebrationService.playNewYearShow(newYearTarget, oledDisplay, audioPlayer, PIN_BUTTON_PTT);
+                audioPlayer.stop();
+            }
             oledDisplay.showDeepSleepClockScreen();
             powerManager.enterDeepSleep(OledDisplay::getSecondsUntilNextMinute());
         } else {
@@ -252,11 +266,9 @@ void setup() {
     }
 
     if (kevAutonomous.isReady()) {
-        if (kevAutonomous.hasGeminiFallback()) {
-            Serial.println(F("[MODE] CAMINO A ACTIVO: Groq (openai/gpt-oss-20b) -> Fallback Gemini (gemini-3.6-flash) + AES-256-GCM + Supabase."));
-        } else {
-            Serial.println(F("[MODE] CAMINO A ACTIVO: Groq (openai/gpt-oss-20b) + AES-256-GCM + Supabase."));
-        }
+        Serial.printf("[MODE] CAMINO A ACTIVO (14 Tools CRUD E2EE): Primario=%s (Fallback=%s) + AES-256-GCM + Supabase.\n",
+                      kevAutonomous.getActivePrimaryModel().c_str(),
+                      remoteConfigService.getConfig().llmFallbackEnabled ? "ON" : "OFF");
     } else {
         Serial.println(F("[MODE] Camino A pendiente de credenciales en secrets.h (Supabase/E2EE). Usando fallback."));
     }
@@ -317,6 +329,18 @@ void processVoiceCommand() {
     }
 
     Serial.printf("[PIPELINE 2/3] Texto reconocido: \"%s\"\n", transcription.c_str());
+
+    // Interceptación festiva local (0 ms, $0 tokens LLM): "Feliz año nuevo"
+    int celebrationYear = 0;
+    if (CelebrationService::detectNewYearVoiceCommand(transcription, celebrationYear)) {
+        celebrationService.playNewYearShow(celebrationYear, oledDisplay, audioPlayer, PIN_BUTTON_PTT);
+        updateOledStatus();
+        oledDisplay.showReadyScreen();
+        digitalWrite(PIN_LED_STATUS, LOW);
+        powerManager.resetInactivityTimer();
+        return;
+    }
+
     oledDisplay.showProcessingScreen("Consultando a Kev...");
 
     // PASO 2 (CAMINO A - 100% AUTÓNOMO): Kev LLM -> AES-256-GCM -> Supabase REST -> OLED + Gemini TTS
@@ -467,6 +491,15 @@ void loop() {
     // Refrescar el reloj superior izquierdo estilo smartphone cada 10 segundos mientras está en espera
     if (!pttButton.isPressed() && !audioRecorder.isRecording() && (millis() - lastUiRefreshMs >= 10000)) {
         lastUiRefreshMs = millis();
+
+        // Si el satélite está despierto justo cuando cambia a las 00:00 del 1 de enero
+        int newYearTarget = 0;
+        if (CelebrationService::shouldTriggerMidnightNewYear(nvsManager, newYearTarget)) {
+            nvsManager.setLastCelebratedNewYear(newYearTarget);
+            celebrationService.playNewYearShow(newYearTarget, oledDisplay, audioPlayer, PIN_BUTTON_PTT);
+            powerManager.resetInactivityTimer();
+        }
+
         updateOledStatus();
         oledDisplay.showReadyScreen();
     }

@@ -11,7 +11,7 @@ RemoteConfigService::RemoteConfigService() {
     _cfg.oledBrightnessPct = 81;
     _cfg.oledSleepBrightnessPct = 56;
     _cfg.oledInverted = false;
-    _cfg.llmDefaultProvider = "groq";
+    _cfg.llmDefaultProvider = "gemini";
     _cfg.llmFallbackEnabled = true;
     _cfg.groqModel = "openai/gpt-oss-20b";
     _cfg.geminiModel = "gemini-3.6-flash";
@@ -49,8 +49,8 @@ void RemoteConfigService::clampConfig(Esp32RemoteConfigData& c) {
 
     c.llmDefaultProvider.trim();
     c.llmDefaultProvider.toLowerCase();
-    if (c.llmDefaultProvider != "gemini") {
-        c.llmDefaultProvider = "groq";
+    if (c.llmDefaultProvider != "groq") {
+        c.llmDefaultProvider = "gemini";
     }
 
     c.groqModel.trim();
@@ -226,7 +226,7 @@ RemoteSyncResult RemoteConfigService::syncFromCloud(SupabaseClientService& supab
         if (now > 1700000000) {
             ack["seen_s"] = (uint32_t)now;
         }
-        ack["fw"] = "1.2";
+        ack["fw"] = "1.3";
         ack["heap_kb"] = (int)(ESP.getFreeHeap() / 1024);
         ack["rssi"] = wifiRssi;
         ack["llm"] = kev.getActivePrimaryModel();

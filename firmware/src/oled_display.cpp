@@ -130,6 +130,14 @@ void OledDisplay::applyActiveModeSettings() {
     _display.ssd1306_command(_activeContrast);
 }
 
+void OledDisplay::prepareAnimationDisplay() {
+    applyActiveModeSettings();
+}
+
+void OledDisplay::restoreUserDisplayConfig() {
+    applyActiveModeSettings();
+}
+
 void OledDisplay::drawSmartphoneStatusBar() {
     struct tm t;
     char topLeft[20];

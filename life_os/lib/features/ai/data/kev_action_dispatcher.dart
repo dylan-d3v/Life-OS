@@ -129,29 +129,68 @@ class KevActionDispatcher {
   }
 
   // ===========================================================================
+  // Resolución inteligente de proyectos (similitud alta >= 60 o auto-creación)
+  // ===========================================================================
+
+  static String _cleanProjectDisplayName(String rawName) {
+    var clean = rawName.trim();
+    const prefixes = [
+      'el proyecto ',
+      'proyecto ',
+      'al proyecto ',
+      'del proyecto ',
+    ];
+    final lower = clean.toLowerCase();
+    for (final p in prefixes) {
+      if (clean.length > p.length && lower.startsWith(p)) {
+        clean = clean.substring(p.length).trim();
+        break;
+      }
+    }
+    return clean;
+  }
+
+  Future<({String? id, String? name, bool autoCreated})>
+      _resolveOrCreateProject(String rawProjectName) async {
+    final cleanName = _cleanProjectDisplayName(rawProjectName);
+    if (cleanName.isEmpty) {
+      return (id: null, name: null, autoCreated: false);
+    }
+
+    try {
+      final projects = await projectRepository.fetchProjects();
+      final match = LocalEntityResolver.findBestMatch<ProjectItem>(
+        query: cleanName,
+        items: projects,
+        titleExtractor: (p) => p.name,
+        minScore: 60.0,
+      );
+      if (match != null && match.id.isNotEmpty) {
+        return (id: match.id, name: match.name, autoCreated: false);
+      }
+
+      // No existe ningún proyecto con nombre bastante parecido: crearlo automáticamente
+      final created = await projectRepository.createProject(name: cleanName);
+      return (id: created.id, name: created.name, autoCreated: true);
+    } catch (_) {
+      return (id: null, name: null, autoCreated: false);
+    }
+  }
+
+  // ===========================================================================
   // Handlers individuales
   // ===========================================================================
 
   Future<KevExecutionResult> _handleCreateTask(CreateTaskAction action) async {
     String? projectId;
     String? resolvedProjectName;
+    bool autoCreatedProject = false;
 
-    // Si la acción especifica nombre de proyecto, intentamos resolver el ID
-    if (action.projectName != null && action.projectName!.isNotEmpty) {
-      try {
-        final projects = await projectRepository.fetchProjects();
-        final match = LocalEntityResolver.findBestMatch<ProjectItem>(
-          query: action.projectName!,
-          items: projects,
-          titleExtractor: (p) => p.name,
-        );
-        if (match != null && match.id.isNotEmpty) {
-          projectId = match.id;
-          resolvedProjectName = match.name;
-        }
-      } catch (_) {
-        projectId = null;
-      }
+    if (action.projectName != null && action.projectName!.trim().isNotEmpty) {
+      final resolved = await _resolveOrCreateProject(action.projectName!);
+      projectId = resolved.id;
+      resolvedProjectName = resolved.name;
+      autoCreatedProject = resolved.autoCreated;
     }
 
     final task = await taskRepository.createTask(
@@ -165,8 +204,11 @@ class KevActionDispatcher {
     final duePart = action.dueDate != null
         ? ' para el ${DateFormat('dd/MM/yyyy').format(action.dueDate!)}'
         : '';
-    final projectPart =
-        resolvedProjectName != null ? ' en el proyecto "$resolvedProjectName"' : '';
+    final projectPart = resolvedProjectName != null
+        ? (autoCreatedProject
+            ? ' (proyecto nuevo "$resolvedProjectName" creado)'
+            : ' en el proyecto "$resolvedProjectName"')
+        : '';
 
     return KevExecutionResult.success(
       userMessage: 'Tarea agregada: "${task.title}"$duePart$projectPart.',
@@ -179,23 +221,13 @@ class KevActionDispatcher {
   Future<KevExecutionResult> _handleCreateNote(CreateNoteAction action) async {
     String? projectId;
     String? resolvedProjectName;
+    bool autoCreatedProject = false;
 
-    // Si la acción especifica nombre de proyecto, intentamos resolver el ID
-    if (action.projectName != null && action.projectName!.isNotEmpty) {
-      try {
-        final projects = await projectRepository.fetchProjects();
-        final match = LocalEntityResolver.findBestMatch<ProjectItem>(
-          query: action.projectName!,
-          items: projects,
-          titleExtractor: (p) => p.name,
-        );
-        if (match != null && match.id.isNotEmpty) {
-          projectId = match.id;
-          resolvedProjectName = match.name;
-        }
-      } catch (_) {
-        projectId = null;
-      }
+    if (action.projectName != null && action.projectName!.trim().isNotEmpty) {
+      final resolved = await _resolveOrCreateProject(action.projectName!);
+      projectId = resolved.id;
+      resolvedProjectName = resolved.name;
+      autoCreatedProject = resolved.autoCreated;
     }
 
     final note = await noteRepository.createNote(
@@ -208,8 +240,11 @@ class KevActionDispatcher {
 
     final tagPart =
         action.tags.isNotEmpty ? ' con etiquetas [${action.tags.join(', ')}]' : '';
-    final projectPart =
-        resolvedProjectName != null ? ' en el proyecto "$resolvedProjectName"' : '';
+    final projectPart = resolvedProjectName != null
+        ? (autoCreatedProject
+            ? ' (proyecto nuevo "$resolvedProjectName" creado)'
+            : ' en el proyecto "$resolvedProjectName"')
+        : '';
 
     return KevExecutionResult.success(
       userMessage: 'Nota guardada: "${note.title}"$tagPart$projectPart.',
@@ -369,19 +404,14 @@ class KevActionDispatcher {
 
     String? newProjectId = match.projectId;
     String? resolvedProjectName;
-    if (action.projectName != null && action.projectName!.isNotEmpty) {
-      try {
-        final projects = await projectRepository.fetchProjects();
-        final pMatch = LocalEntityResolver.findBestMatch<ProjectItem>(
-          query: action.projectName!,
-          items: projects,
-          titleExtractor: (p) => p.name,
-        );
-        if (pMatch != null) {
-          newProjectId = pMatch.id;
-          resolvedProjectName = pMatch.name;
-        }
-      } catch (_) {}
+    bool autoCreatedProject = false;
+    if (action.projectName != null && action.projectName!.trim().isNotEmpty) {
+      final resolved = await _resolveOrCreateProject(action.projectName!);
+      if (resolved.id != null) {
+        newProjectId = resolved.id;
+        resolvedProjectName = resolved.name;
+        autoCreatedProject = resolved.autoCreated;
+      }
     }
 
     final updatedTask = match.copyWith(
@@ -410,8 +440,9 @@ class KevActionDispatcher {
     } else if (action.newTitle != null) {
       message = 'Tarea "${match.title}" renombrada a "${action.newTitle}".';
     } else if (resolvedProjectName != null) {
-      message =
-          'Tarea "${match.title}" vinculada al proyecto "$resolvedProjectName".';
+      message = autoCreatedProject
+          ? 'Creé el proyecto "$resolvedProjectName" y vinculé allí la tarea "${match.title}".'
+          : 'Tarea "${match.title}" vinculada al proyecto "$resolvedProjectName".';
     } else {
       message = 'Tarea "${match.title}" actualizada exitosamente.';
     }
@@ -483,19 +514,14 @@ class KevActionDispatcher {
 
     String? newProjectId = match.projectId;
     String? resolvedProjectName;
-    if (action.projectName != null && action.projectName!.isNotEmpty) {
-      try {
-        final projects = await projectRepository.fetchProjects();
-        final pMatch = LocalEntityResolver.findBestMatch<ProjectItem>(
-          query: action.projectName!,
-          items: projects,
-          titleExtractor: (p) => p.name,
-        );
-        if (pMatch != null) {
-          newProjectId = pMatch.id;
-          resolvedProjectName = pMatch.name;
-        }
-      } catch (_) {}
+    bool autoCreatedProject = false;
+    if (action.projectName != null && action.projectName!.trim().isNotEmpty) {
+      final resolved = await _resolveOrCreateProject(action.projectName!);
+      if (resolved.id != null) {
+        newProjectId = resolved.id;
+        resolvedProjectName = resolved.name;
+        autoCreatedProject = resolved.autoCreated;
+      }
     }
 
     final updatedNote = match.copyWith(
@@ -519,8 +545,9 @@ class KevActionDispatcher {
     } else if (action.newTitle != null) {
       message = 'Nota "${match.title}" renombrada a "${action.newTitle}".';
     } else if (resolvedProjectName != null) {
-      message =
-          'Nota "${match.title}" vinculada al proyecto "$resolvedProjectName".';
+      message = autoCreatedProject
+          ? 'Creé el proyecto "$resolvedProjectName" y vinculé allí la nota "${match.title}".'
+          : 'Nota "${match.title}" vinculada al proyecto "$resolvedProjectName".';
     } else {
       message = 'Nota "${match.title}" actualizada exitosamente.';
     }

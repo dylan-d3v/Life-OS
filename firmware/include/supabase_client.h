@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
+#include <functional>
 #include "nvs_manager.h"
 
 /**
@@ -46,6 +48,29 @@ public:
     bool insertRow(const char* table, const String& jsonBody);
 
     /**
+     * Actualiza columnas de una fila existente mediante `PATCH <url>/rest/v1/<table>?id=eq.<id>`
+     * con `Prefer: return=minimal` y reintento automático ante HTTP 401.
+     * Sirve tanto para modificaciones cifradas E2EE como para soft-delete (`deleted_at`).
+     */
+    bool updateRowById(const char* table, const String& id, const String& patchJson);
+
+    /**
+     * Consulta filas activas en streaming (`GET <url>/rest/v1/<table>?<queryParams>`)
+     * usando HTTP/1.0 sin chunked framing, parseando un solo objeto `{...}` a la vez
+     * (< 3 KB de RAM pico) e invocando `onRowCallback(row)`.
+     * Si `onRowCallback` retorna `false`, detiene la descarga anticipadamente.
+     */
+    bool streamRows(const char* table,
+                    const String& queryParams,
+                    std::function<bool(JsonObject)> onRowCallback);
+
+    /**
+     * Retorna la marca de tiempo UTC real en formato ISO 8601 (`YYYY-MM-DDTHH:MM:SSZ`)
+     * ideal para columnas de sincronización incremental (`deleted_at` / `updated_at`).
+     */
+    static String getCurrentUtcIso();
+
+    /**
      * Descarga el objeto `user_metadata.life_os_esp32_config_v1` desde `GET /auth/v1/user`
      * filtrando el resto del documento para minimizar consumo de RAM.
      * Si aún no existe configuración remota en la nube, deja `outConfigJson = ""` y retorna true.
@@ -81,4 +106,9 @@ private:
     bool authenticateWithRefreshToken();
     bool parseAuthResponse(const String& responseBody);
     bool postInsertInternal(const char* table, const String& jsonBody, int& outHttpCode);
+    bool patchUpdateInternal(const char* table, const String& id, const String& patchJson, int& outHttpCode);
+    bool streamGetInternal(const char* table,
+                           const String& queryParams,
+                           std::function<bool(JsonObject)>& onRowCallback,
+                           int& outHttpCode);
 };

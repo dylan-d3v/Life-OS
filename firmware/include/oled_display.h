@@ -64,6 +64,14 @@ public:
      */
     void showDeepSleepClockScreen();
 
+    /**
+     * Acceso controlado al lienzo Adafruit_SSD1306 para animaciones fluidas (~25 FPS)
+     * como celebraciones y festividades en CelebrationService.
+     */
+    Adafruit_SSD1306& getCanvas() { return _display; }
+    void prepareAnimationDisplay();
+    void restoreUserDisplayConfig();
+
 private:
     Adafruit_SSD1306 _display;
     bool _isAvailable;

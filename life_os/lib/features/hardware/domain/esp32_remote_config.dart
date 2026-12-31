@@ -66,7 +66,7 @@ class Esp32RemoteConfig {
     this.oledBrightnessPct = 81,
     this.oledSleepBrightnessPct = 56,
     this.oledInverted = false,
-    this.defaultLlmProvider = 'groq',
+    this.defaultLlmProvider = 'gemini',
     this.llmFallbackEnabled = true,
     this.groqModel = 'openai/gpt-oss-20b',
     this.geminiModel = 'gemini-3.6-flash',
@@ -76,7 +76,7 @@ class Esp32RemoteConfig {
 
   int get speakerVolumePercent => (speakerVolume * 100).round().clamp(10, 45);
 
-  bool get isGroqPrimary => defaultLlmProvider != 'gemini';
+  bool get isGroqPrimary => defaultLlmProvider == 'groq';
 
   String get primaryModelName => isGroqPrimary ? groqModel : geminiModel;
   String get fallbackModelName => isGroqPrimary ? geminiModel : groqModel;
@@ -89,7 +89,7 @@ class Esp32RemoteConfig {
     final cleanGemini =
         geminiModel.trim().isEmpty ? 'gemini-3.6-flash' : geminiModel.trim();
     final cleanProvider =
-        defaultLlmProvider.trim().toLowerCase() == 'gemini' ? 'gemini' : 'groq';
+        defaultLlmProvider.trim().toLowerCase() == 'groq' ? 'groq' : 'gemini';
 
     return Esp32RemoteConfig(
       version: version < 0 ? 0 : version,
@@ -206,7 +206,7 @@ class Esp32RemoteConfig {
       oledBrightnessPct: (json['oled_br'] as num?)?.toInt() ?? 81,
       oledSleepBrightnessPct: (json['oled_sbr'] as num?)?.toInt() ?? 56,
       oledInverted: json['oled_inv'] as bool? ?? false,
-      defaultLlmProvider: json['llm_def'] as String? ?? 'groq',
+      defaultLlmProvider: json['llm_def'] as String? ?? 'gemini',
       llmFallbackEnabled: json['llm_fb'] as bool? ?? true,
       groqModel: json['groq_m'] as String? ?? 'openai/gpt-oss-20b',
       geminiModel: json['gem_m'] as String? ?? 'gemini-3.6-flash',

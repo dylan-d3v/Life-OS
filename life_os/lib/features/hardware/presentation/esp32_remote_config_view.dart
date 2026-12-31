@@ -844,24 +844,10 @@ class _Esp32RemoteConfigViewState extends ConsumerState<Esp32RemoteConfigView> {
             runSpacing: 8,
             children: [
               ChoiceChip(
-                key: const Key('esp32_llm_default_groq_chip'),
-                label: const Text('Groq Cloud • Gratis (Recomendado en ESP32)'),
-                selected: isGroqPrimary,
-                selectedColor: const Color(0xFF059669),
-                backgroundColor: const Color(0xFF0F172A),
-                labelStyle: TextStyle(
-                  color: isGroqPrimary ? Colors.white : const Color(0xFF94A3B8),
-                  fontSize: 12,
-                  fontWeight:
-                      isGroqPrimary ? FontWeight.w600 : FontWeight.normal,
-                ),
-                onSelected: (_) => notifier.updateDraft(
-                  (c) => c.copyWith(defaultLlmProvider: 'groq'),
-                ),
-              ),
-              ChoiceChip(
                 key: const Key('esp32_llm_default_gemini_chip'),
-                label: const Text('Google Gemini • Pagado'),
+                label: const Text(
+                  'Google Gemini • Recomendado (14 tools CRUD)',
+                ),
                 selected: !isGroqPrimary,
                 selectedColor: const Color(0xFF0284C7),
                 backgroundColor: const Color(0xFF0F172A),
@@ -874,6 +860,22 @@ class _Esp32RemoteConfigViewState extends ConsumerState<Esp32RemoteConfigView> {
                 ),
                 onSelected: (_) => notifier.updateDraft(
                   (c) => c.copyWith(defaultLlmProvider: 'gemini'),
+                ),
+              ),
+              ChoiceChip(
+                key: const Key('esp32_llm_default_groq_chip'),
+                label: const Text('Groq Cloud • Gratis'),
+                selected: isGroqPrimary,
+                selectedColor: const Color(0xFF059669),
+                backgroundColor: const Color(0xFF0F172A),
+                labelStyle: TextStyle(
+                  color: isGroqPrimary ? Colors.white : const Color(0xFF94A3B8),
+                  fontSize: 12,
+                  fontWeight:
+                      isGroqPrimary ? FontWeight.w600 : FontWeight.normal,
+                ),
+                onSelected: (_) => notifier.updateDraft(
+                  (c) => c.copyWith(defaultLlmProvider: 'groq'),
                 ),
               ),
             ],

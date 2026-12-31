@@ -95,6 +95,10 @@ public:
                                 const String& geminiModel,
                                 uint16_t sleepSec);
 
+    // Control de celebraciones automáticas (evita repetir el disparo 00:00 el mismo año)
+    int getLastCelebratedNewYear();
+    void setLastCelebratedNewYear(int year);
+
     /**
      * Comprueba si hay credenciales Wi-Fi guardadas en NVS.
      */

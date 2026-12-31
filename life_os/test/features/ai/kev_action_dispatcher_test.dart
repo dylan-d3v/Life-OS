@@ -430,6 +430,43 @@ void main() {
       expect(taskRepo.lastCreatedTask?.projectId, 'proj-1');
     });
 
+    test('crea automáticamente el proyecto si no existe ninguno parecido al asignar una tarea', () async {
+      final now = DateTime.now();
+      projectRepo = FakeProjectRepository(
+        encryptionService: encryptionService,
+        vault: vault,
+        mockProjects: [
+          ProjectItem(
+            id: 'proj-1',
+            name: 'Universidad',
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ],
+      );
+
+      dispatcher = KevActionDispatcher(
+        taskRepository: taskRepo,
+        noteRepository: noteRepo,
+        projectRepository: projectRepo,
+        calendarRepository: calendarRepo,
+        financeRepository: financeRepo,
+        vault: vault,
+      );
+
+      const action = CreateTaskAction(
+        title: 'Comprar servomotores',
+        projectName: 'Proyecto Robótica',
+      );
+
+      final result = await dispatcher.dispatch(action);
+
+      expect(result.success, isTrue);
+      expect(projectRepo.lastCreatedProject?.name, 'Robótica');
+      expect(taskRepo.lastCreatedTask?.projectId, 'project-fake-id');
+      expect(result.userMessage, contains('proyecto nuevo "Robótica" creado'));
+    });
+
     test('despacha CreateNoteAction y almacena etiquetas y contenido', () async {
       const action = CreateNoteAction(
         title: 'Idea de negocio',

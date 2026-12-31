@@ -219,7 +219,7 @@ String NvsManager::getTtsVoice() {
 }
 
 String NvsManager::getLlmDefaultProvider() {
-    return getStringSafe("rc_ldef", "groq");
+    return getStringSafe("rc_ldef", "gemini");
 }
 
 bool NvsManager::getLlmFallbackEnabled() {
@@ -268,6 +268,15 @@ void NvsManager::saveRemoteConfigParams(int version,
     _prefs.putString("rc_gm", groqModel);
     _prefs.putString("rc_gmm", geminiModel);
     _prefs.putInt("rc_slp", (int)sleepSec);
+}
+
+int NvsManager::getLastCelebratedNewYear() {
+    return getIntSafe("ny_year", 0);
+}
+
+void NvsManager::setLastCelebratedNewYear(int year) {
+    if (!_isOpened) begin();
+    _prefs.putInt("ny_year", year);
 }
 
 bool NvsManager::hasWifiConfigured() {

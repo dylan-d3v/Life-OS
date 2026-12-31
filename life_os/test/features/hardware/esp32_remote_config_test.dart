@@ -30,7 +30,7 @@ void main() {
       expect(safe.ttsVoice, equals('Kore'));
       expect(safe.oledBrightnessPct, equals(15));
       expect(safe.oledSleepBrightnessPct, equals(85));
-      expect(safe.defaultLlmProvider, equals('groq'));
+      expect(safe.defaultLlmProvider, equals('gemini'));
       expect(safe.groqModel, equals('openai/gpt-oss-20b'));
       expect(safe.geminiModel, equals('gemini-3.6-flash'));
       expect(safe.inactivitySleepSec, equals(15));
@@ -134,7 +134,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('Invertida'), findsOneWidget);
 
-      // Cambiar LLM predeterminado a Gemini y escribir modelo Groq personalizado
+      // Verificar que Gemini es el primario por defecto y permite alternar a Groq
+      expect(find.textContaining('GEMINI'), findsOneWidget);
+      final groqChip = find.byKey(const Key('esp32_llm_default_groq_chip'));
+      await tester.ensureVisible(groqChip);
+      await tester.tap(groqChip);
+      await tester.pumpAndSettle();
       final geminiChip = find.byKey(const Key('esp32_llm_default_gemini_chip'));
       await tester.ensureVisible(geminiChip);
       await tester.tap(geminiChip);
