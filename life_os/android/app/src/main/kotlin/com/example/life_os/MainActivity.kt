@@ -8,7 +8,9 @@ import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.hardware.fingerprint.FingerprintManager
+import android.media.MediaPlayer
 import android.net.Uri
+import java.io.File
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -78,6 +80,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private var inAppRecognizer: SpeechRecognizer? = null
+    private var previewMediaPlayer: MediaPlayer? = null
     private var inAppManualRecording: Boolean = false
     private var inAppAccumulatedText: String = ""
     private var inAppLatestPartial: String = ""
@@ -202,6 +205,19 @@ class MainActivity : FlutterActivity() {
                     val reason = call.argument<String>("reason")
                         ?: "Confirma tu huella digital para continuar"
                     authenticateWithAndroidBiometrics(title, reason, result)
+                }
+                "playWavPreview" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        playWavPreviewBytes(bytes)
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
+                }
+                "stopWavPreview" -> {
+                    stopWavPreview()
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }
@@ -566,7 +582,42 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun playWavPreviewBytes(wavBytes: ByteArray) {
+        stopWavPreview()
+        try {
+            val tmpFile = File(cacheDir, "life_os_kev_preview.wav")
+            tmpFile.writeBytes(wavBytes)
+            val player = MediaPlayer().apply {
+                setDataSource(tmpFile.absolutePath)
+                setOnCompletionListener { mp ->
+                    try {
+                        mp.release()
+                    } catch (_: Exception) {}
+                    if (previewMediaPlayer === mp) {
+                        previewMediaPlayer = null
+                    }
+                }
+                prepare()
+                start()
+            }
+            previewMediaPlayer = player
+        } catch (_: Exception) {
+            stopWavPreview()
+        }
+    }
+
+    private fun stopWavPreview() {
+        try {
+            previewMediaPlayer?.stop()
+        } catch (_: Exception) {}
+        try {
+            previewMediaPlayer?.release()
+        } catch (_: Exception) {}
+        previewMediaPlayer = null
+    }
+
     override fun onDestroy() {
+        stopWavPreview()
         stopInAppContinuousVoice()
         if (activeChannel != null) {
             activeChannel = null

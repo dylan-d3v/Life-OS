@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/providers/supabase_providers.dart';
+import '../data/esp32_audio_preview_service.dart';
 import '../data/esp32_remote_config_service.dart';
 import '../domain/esp32_remote_config.dart';
 
@@ -11,6 +12,10 @@ class Esp32RemoteConfigUiState {
   final bool isSaving;
   final bool cloudSyncedLastSave;
   final String? feedbackMessage;
+  final bool isPreviewingVolume;
+  final String? previewingVoice;
+  final String? previewStatusMessage;
+  final bool previewStatusIsError;
 
   const Esp32RemoteConfigUiState({
     this.publishedConfig = const Esp32RemoteConfig(),
@@ -20,6 +25,10 @@ class Esp32RemoteConfigUiState {
     this.isSaving = false,
     this.cloudSyncedLastSave = true,
     this.feedbackMessage,
+    this.isPreviewingVolume = false,
+    this.previewingVoice,
+    this.previewStatusMessage,
+    this.previewStatusIsError = false,
   });
 
   bool get hasUnsavedChanges =>
@@ -38,6 +47,12 @@ class Esp32RemoteConfigUiState {
     bool? cloudSyncedLastSave,
     String? feedbackMessage,
     bool clearFeedback = false,
+    bool? isPreviewingVolume,
+    String? previewingVoice,
+    bool clearPreviewingVoice = false,
+    String? previewStatusMessage,
+    bool clearPreviewStatus = false,
+    bool? previewStatusIsError,
   }) {
     return Esp32RemoteConfigUiState(
       publishedConfig: publishedConfig ?? this.publishedConfig,
@@ -48,6 +63,14 @@ class Esp32RemoteConfigUiState {
       cloudSyncedLastSave: cloudSyncedLastSave ?? this.cloudSyncedLastSave,
       feedbackMessage:
           clearFeedback ? null : (feedbackMessage ?? this.feedbackMessage),
+      isPreviewingVolume: isPreviewingVolume ?? this.isPreviewingVolume,
+      previewingVoice: clearPreviewingVoice
+          ? null
+          : (previewingVoice ?? this.previewingVoice),
+      previewStatusMessage: clearPreviewStatus
+          ? null
+          : (previewStatusMessage ?? this.previewStatusMessage),
+      previewStatusIsError: previewStatusIsError ?? this.previewStatusIsError,
     );
   }
 }
@@ -57,6 +80,15 @@ final esp32RemoteConfigServiceProvider =
   return Esp32RemoteConfigService(
     client: ref.watch(supabaseClientProvider),
   );
+});
+
+final esp32AudioPreviewServiceProvider =
+    Provider<Esp32AudioPreviewService>((ref) {
+  final service = Esp32AudioPreviewService();
+  ref.onDispose(() {
+    service.dispose();
+  });
+  return service;
 });
 
 class Esp32RemoteConfigNotifier extends Notifier<Esp32RemoteConfigUiState> {
@@ -111,6 +143,71 @@ class Esp32RemoteConfigNotifier extends Notifier<Esp32RemoteConfigUiState> {
       draftConfig: keepDraft,
       deviceStatus: remote.$2,
       isLoading: false,
+    );
+  }
+
+  Future<void> previewSpeakerVolume() async {
+    final audio = ref.read(esp32AudioPreviewServiceProvider);
+    final pct = state.draftConfig.speakerVolumePercent;
+    state = state.copyWith(
+      isPreviewingVolume: true,
+      clearPreviewingVoice: true,
+      previewStatusMessage:
+          'Probando tono de referencia del ESP32 al $pct% (escala relativa)...',
+      previewStatusIsError: false,
+    );
+
+    try {
+      await audio.previewSpeakerVolume(state.draftConfig.speakerVolume);
+      state = state.copyWith(
+        isPreviewingVolume: false,
+        previewStatusMessage:
+            'Tono de prueba reproducido al $pct% (referencia relativa antes de enviar al ESP32).',
+        previewStatusIsError: false,
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isPreviewingVolume: false,
+        previewStatusMessage: 'No se pudo reproducir el tono de prueba: $e',
+        previewStatusIsError: true,
+      );
+    }
+  }
+
+  Future<void> previewTtsVoice([String? voiceOverride]) async {
+    final audio = ref.read(esp32AudioPreviewServiceProvider);
+    final targetVoice = voiceOverride ?? state.draftConfig.ttsVoice;
+    final wasCached = audio.isVoiceCached(targetVoice);
+
+    state = state.copyWith(
+      isPreviewingVolume: false,
+      previewingVoice: targetVoice,
+      previewStatusMessage: wasCached
+          ? 'Reproduciendo timbre "$targetVoice" desde caché...'
+          : 'Sintetizando muestra real de "$targetVoice" con Gemini TTS...',
+      previewStatusIsError: false,
+    );
+
+    final result = await audio.previewTtsVoice(
+      voiceName: targetVoice,
+      esp32SpeakerVolume: state.draftConfig.speakerVolume,
+    );
+
+    state = state.copyWith(
+      clearPreviewingVoice: true,
+      previewStatusMessage: result.message,
+      previewStatusIsError: !result.success,
+    );
+  }
+
+  Future<void> stopAudioPreview() async {
+    final audio = ref.read(esp32AudioPreviewServiceProvider);
+    await audio.stop();
+    state = state.copyWith(
+      isPreviewingVolume: false,
+      clearPreviewingVoice: true,
+      previewStatusMessage: 'Vista previa de audio detenida.',
+      previewStatusIsError: false,
     );
   }
 

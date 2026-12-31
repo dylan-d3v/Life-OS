@@ -2,6 +2,7 @@
 
 #include <flutter/method_call.h>
 #include <flutter/standard_method_codec.h>
+#include <mmsystem.h>
 #include <roapi.h>
 #include <userconsentverifierinterop.h>
 #include <windows.security.credentials.ui.h>
@@ -86,6 +87,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  ::PlaySoundA(nullptr, nullptr, 0);
+  active_preview_wav_.clear();
   native_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -124,6 +127,34 @@ void FlutterWindow::RegisterNativeSystemChannel() {
             }
           }
           RequestWindowsHelloVerification(reason, std::move(result));
+          return;
+        }
+        if (call.method_name() == "playWavPreview") {
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = args->find(flutter::EncodableValue("bytes"));
+            if (it != args->end()) {
+              if (const auto* bytes =
+                      std::get_if<std::vector<uint8_t>>(&it->second)) {
+                ::PlaySoundA(nullptr, nullptr, 0);
+                active_preview_wav_ = *bytes;
+                if (!active_preview_wav_.empty()) {
+                  ::PlaySoundA(
+                      reinterpret_cast<LPCSTR>(active_preview_wav_.data()),
+                      nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+                }
+                result->Success(flutter::EncodableValue(true));
+                return;
+              }
+            }
+          }
+          result->Success(flutter::EncodableValue(false));
+          return;
+        }
+        if (call.method_name() == "stopWavPreview") {
+          ::PlaySoundA(nullptr, nullptr, 0);
+          active_preview_wav_.clear();
+          result->Success(flutter::EncodableValue(true));
           return;
         }
         result->NotImplemented();

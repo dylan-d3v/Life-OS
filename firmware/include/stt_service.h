@@ -4,6 +4,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include "audio_recorder.h"
 #include "config.h"
 
 /**
@@ -25,6 +26,12 @@ public:
      * @param model Identificador del modelo (por defecto: whisper-large-v3-turbo).
      */
     void configure(const String& apiKey, const String& model = "whisper-large-v3-turbo");
+
+    /**
+     * Transcribe directamente desde el AudioRecorder paginado (streaming de páginas
+     * de 8 KB sin copiar ni reensamblar un buffer contiguo en RAM).
+     */
+    bool transcribeGroq(const AudioRecorder& recorder, String& outTranscription);
 
     /**
      * Transcribe un archivo WAV en memoria usando Groq Cloud Whisper API.

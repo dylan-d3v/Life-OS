@@ -282,31 +282,73 @@ void OledDisplay::showReadyScreen() {
     _display.display();
 }
 
-void OledDisplay::showListeningScreen(uint32_t elapsedMs) {
+void OledDisplay::showListeningScreen(uint32_t elapsedMs, uint32_t maxDurationMs) {
     if (!_isAvailable) return;
     applyActiveModeSettings();
     _display.clearDisplay();
 
     drawSmartphoneStatusBar();
 
-    // Punto parpadeante de grabación + título
-    bool blink = ((elapsedMs / 300) % 2) == 0;
-    if (blink) {
-        _display.fillCircle(14, 21, 3, SSD1306_WHITE);
+    if (maxDurationMs < 1000UL) {
+        maxDurationMs = 15000UL;
+    }
+    const bool reachedLimit = (elapsedMs >= maxDurationMs);
+    const uint32_t clampedMs = reachedLimit ? maxDurationMs : elapsedMs;
+    const bool nearLimit = (!reachedLimit) && ((maxDurationMs - clampedMs) <= 3000UL);
+
+    // Fila superior (y=16..24): punto parpadeante + "GRABANDO" + "04.2/15s"
+    bool blink = ((millis() / 280UL) % 2) == 0;
+    if (blink || reachedLimit) {
+        _display.fillCircle(7, 19, 3, SSD1306_WHITE);
     } else {
-        _display.drawCircle(14, 21, 3, SSD1306_WHITE);
+        _display.drawCircle(7, 19, 3, SSD1306_WHITE);
     }
     _display.setTextSize(1);
-    _display.setCursor(24, 18);
-    _display.print("ESCUCHANDO VOZ");
+    _display.setCursor(14, 16);
+    _display.print("GRABANDO");
 
-    // Cronómetro grande en segundos (ej: "01.5 s")
-    char timerBuf[12];
-    float secs = (float)elapsedMs / 1000.0f;
-    snprintf(timerBuf, sizeof(timerBuf), "%04.1f s", secs);
-    drawCenteredLine(32, String(timerBuf), 2);
+    char counterBuf[14];
+    float elapsedSecs = (float)clampedMs / 1000.0f;
+    uint32_t maxSecs = (maxDurationMs + 500UL) / 1000UL;
+    snprintf(counterBuf, sizeof(counterBuf), "%04.1f/%us", elapsedSecs, (unsigned int)maxSecs);
+    int16_t cntW = (int16_t)strlen(counterBuf) * 6;
+    _display.setCursor(OLED_SCREEN_WIDTH - cntW - 1, 16);
+    _display.print(counterBuf);
 
-    drawCenteredLine(54, "Suelta al terminar", 1);
+    // Barra de progreso animada de 0 a 15 s (x=4, y=28, w=120, h=11)
+    constexpr int16_t BAR_X = 4;
+    constexpr int16_t BAR_Y = 28;
+    constexpr int16_t BAR_W = 120;
+    constexpr int16_t BAR_H = 11;
+    constexpr int16_t INNER_MAX_W = BAR_W - 4; // 116 px
+
+    // En los últimos 3 segundos, el borde parpadea suavemente como aviso de límite cercano
+    if (!nearLimit || blink) {
+        _display.drawRoundRect(BAR_X, BAR_Y, BAR_W, BAR_H, 2, SSD1306_WHITE);
+    }
+
+    int16_t fillW = (int16_t)(((uint64_t)clampedMs * (uint64_t)INNER_MAX_W) / (uint64_t)maxDurationMs);
+    if (fillW < 0) fillW = 0;
+    if (fillW > INNER_MAX_W) fillW = INNER_MAX_W;
+    if (fillW > 0) {
+        _display.fillRect(BAR_X + 2, BAR_Y + 2, fillW, BAR_H - 4, SSD1306_WHITE);
+    }
+
+    // Marcas de tercios (5 s y 10 s) justo debajo de la barra para referencia visual rápida
+    _display.drawFastVLine(BAR_X + (BAR_W / 3), BAR_Y + BAR_H + 1, 2, SSD1306_WHITE);
+    _display.drawFastVLine(BAR_X + ((BAR_W * 2) / 3), BAR_Y + BAR_H + 1, 2, SSD1306_WHITE);
+
+    // Cuenta regresiva clara en segundos restantes (y=44)
+    if (reachedLimit) {
+        drawCenteredLine(44, "LIMITE ALCANZADO!", 1);
+    } else {
+        char remBuf[22];
+        float remSecs = (float)(maxDurationMs - clampedMs) / 1000.0f;
+        snprintf(remBuf, sizeof(remBuf), "Restan %4.1f s", remSecs);
+        drawCenteredLine(44, String(remBuf), 1);
+    }
+
+    drawCenteredLine(55, "Suelta PTT al terminar", 1);
     _display.display();
 }
 

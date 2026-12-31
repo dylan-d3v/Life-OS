@@ -64,6 +64,12 @@ public:
     bool playWav(const uint8_t* wavData, size_t wavSize);
 
     /**
+     * Reproduce un bloque de muestras PCM 8-bit sin signo mono (8 kHz) directamente
+     * aplicando el volumen seguro (_masterVolume <= 0.45f). Útil para loopback paginado.
+     */
+    size_t playMonoPcm8Chunk(const uint8_t* pcm8Samples, size_t sampleCount);
+
+    /**
      * Reproduce un bloque de audio PCM crudo directamente al DMA.
      * @param pcmData Muestras PCM (16 bits).
      * @param bytesToWrite Cantidad de bytes a escribir.

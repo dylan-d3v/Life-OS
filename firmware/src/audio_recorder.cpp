@@ -1,13 +1,15 @@
 #include "audio_recorder.h"
 #include <math.h>
+#include <string.h>
 
 AudioRecorder::AudioRecorder()
     : _driver(nullptr),
       _digitalGain(MIC_DIGITAL_GAIN),
       _isRecording(false),
-      _useCompactFormat(false),
-      _recSampleRate(AUDIO_SAMPLE_RATE),
-      _recBitsPerSample(AUDIO_BITS_PER_SAMPLE),
+      _useCompactFormat(true),
+      _isPagedMode(true),
+      _recSampleRate(AUDIO_COMPACT_SAMPLE_RATE),
+      _recBitsPerSample(AUDIO_COMPACT_BITS_PER_SAMPLE),
       _peakAmplitude(0),
       _sumSquares(0),
       _recordedSampleCount(0),
@@ -15,11 +17,16 @@ AudioRecorder::AudioRecorder()
       _dcInitialized(false),
       _dcPrevX(0),
       _dcPrevYQ8(0),
-      _wavBuffer(nullptr),
-      _maxBufferSize(0),
+      _psramWavBuffer(nullptr),
+      _psramBufferCapacity(0),
+      _allocatedPages(0),
+      _maxPages(AUDIO_MAX_PAGES),
+      _maxRawAudioBytes((size_t)AUDIO_MAX_PAGES * AUDIO_PAGE_SIZE_BYTES),
       _currentWavSize(0),
       _rawAudioBytes(0),
       _recordStartTime(0) {
+    memset(_pages, 0, sizeof(_pages));
+    populateWavHeader(_wavHeader, _recSampleRate, _recBitsPerSample, AUDIO_CHANNELS, 0);
 }
 
 AudioRecorder::~AudioRecorder() {
@@ -29,72 +36,96 @@ AudioRecorder::~AudioRecorder() {
 bool AudioRecorder::begin(I2SAudioDriver* driver, float digitalGain) {
     _driver = driver;
     _digitalGain = digitalGain;
-
-    if (_wavBuffer != nullptr) {
-        releaseBuffer();
-    }
-
-    return ensureBufferAllocated();
-}
-
-bool AudioRecorder::ensureBufferAllocated() {
-    if (_wavBuffer != nullptr) {
-        return true;
-    }
-
-    size_t targetFullBytes = AUDIO_BUFFER_SIZE_BYTES + sizeof(WavHeader);
+    releaseBuffer();
 
     if (psramFound()) {
-        _wavBuffer = (uint8_t*)ps_malloc(targetFullBytes);
-        if (_wavBuffer != nullptr) {
+        size_t targetFullBytes = AUDIO_BUFFER_SIZE_BYTES + sizeof(WavHeader);
+        _psramWavBuffer = (uint8_t*)ps_malloc(targetFullBytes);
+        if (_psramWavBuffer != nullptr) {
+            _isPagedMode = false;
             _useCompactFormat = false;
             _recSampleRate = AUDIO_SAMPLE_RATE;
             _recBitsPerSample = AUDIO_BITS_PER_SAMPLE;
-            _maxBufferSize = targetFullBytes;
-            Serial.printf("[RECORDER] Buffer de audio asignado en PSRAM: %u KB (hasta %d segs)\n",
-                          (unsigned int)(_maxBufferSize / 1024), AUDIO_MAX_RECORD_SECS);
+            _psramBufferCapacity = targetFullBytes;
+            _maxRawAudioBytes = AUDIO_BUFFER_SIZE_BYTES;
+            Serial.printf("[RECORDER] Buffer contiguo en PSRAM: %u KB (hasta %d segs)\n",
+                          (unsigned int)(_psramBufferCapacity / 1024), AUDIO_MAX_RECORD_SECS);
             return true;
         }
     }
 
-    // Sin PSRAM (ESP32 clásico): usar formato compacto 8 kHz / 8-bit PCM (8 KB/s)
-    // Groq Whisper acepta WAV 8 kHz 8-bit de forma nativa -> 4x más segundos de grabación en la misma RAM!
+    // ESP32 clásico sin PSRAM: modo paginado bajo demanda (hasta 15 páginas × 8 KB = 15.0 s)
+    _isPagedMode = true;
     _useCompactFormat = true;
     _recSampleRate = AUDIO_COMPACT_SAMPLE_RATE;
     _recBitsPerSample = AUDIO_COMPACT_BITS_PER_SAMPLE;
+    _maxPages = AUDIO_MAX_PAGES;
+    _maxRawAudioBytes = (size_t)_maxPages * AUDIO_PAGE_SIZE_BYTES;
 
-    size_t targetCompactBytes = (_recSampleRate * (_recBitsPerSample / 8) * AUDIO_MAX_RECORD_SECS) + sizeof(WavHeader);
-    size_t maxHeapAlloc = ESP.getMaxAllocHeap();
-    const size_t contiguousMargin = 28000; // Deja margen contiguo amplio para TLS/Wi-Fi
+    Serial.printf("[RECORDER] Modo paginado listo: hasta %u x %u B (%u Hz %u-bit -> %u segs | Ganancia=%.1fx)\n",
+                  (unsigned int)_maxPages,
+                  (unsigned int)AUDIO_PAGE_SIZE_BYTES,
+                  (unsigned int)_recSampleRate,
+                  (unsigned int)_recBitsPerSample,
+                  (unsigned int)AUDIO_MAX_RECORD_SECS,
+                  _digitalGain);
+    return true;
+}
 
-    if (maxHeapAlloc > contiguousMargin + 32000) {
-        _maxBufferSize = maxHeapAlloc - contiguousMargin;
-        if (_maxBufferSize > targetCompactBytes) {
-            _maxBufferSize = targetCompactBytes;
-        }
-        // Tope seguro en 96 KB (~12 segs) para mantener >160 KB de heap libre total para HTTPS/TLS
-        if (_maxBufferSize > (96000 + sizeof(WavHeader))) {
-            _maxBufferSize = 96000 + sizeof(WavHeader);
-        }
-    } else {
-        _maxBufferSize = 48000 + sizeof(WavHeader); // Fallback ~6 segundos
+bool AudioRecorder::allocatePage(uint8_t pageIndex) {
+    if (pageIndex >= _maxPages) {
+        return false;
+    }
+    if (_pages[pageIndex] != nullptr) {
+        return true;
     }
 
-    _wavBuffer = (uint8_t*)malloc(_maxBufferSize);
-    if (_wavBuffer == nullptr) {
-        Serial.printf("[RECORDER] Error: No se pudo asignar buffer de audio (%u bytes libres)\n", (unsigned int)maxHeapAlloc);
+    // Garantizar al menos ~56 KB libres para el handshake TLS de Groq Whisper tras asignar la página
+    const size_t minHeapReserveForTls = 56000UL;
+    if (ESP.getFreeHeap() < (AUDIO_PAGE_SIZE_BYTES + minHeapReserveForTls)) {
+        Serial.printf("[RECORDER] Reserva de seguridad TLS alcanzada en página %u (Heap libre: %u KB)\n",
+                      (unsigned int)pageIndex, (unsigned int)(ESP.getFreeHeap() / 1024));
         return false;
     }
 
-    uint32_t bytesPerSec = _recSampleRate * AUDIO_CHANNELS * (_recBitsPerSample / 8);
-    uint32_t capacitySecs = (_maxBufferSize - sizeof(WavHeader)) / bytesPerSec;
-    Serial.printf("[RECORDER] Buffer compacto en RAM: %u KB (%u Hz %u-bit -> hasta ~%u segs | Ganancia=%.1fx)\n",
-                  (unsigned int)(_maxBufferSize / 1024),
-                  (unsigned int)_recSampleRate,
-                  (unsigned int)_recBitsPerSample,
-                  (unsigned int)capacitySecs,
-                  _digitalGain);
+    uint8_t* blk = (uint8_t*)malloc(AUDIO_PAGE_SIZE_BYTES);
+    if (blk == nullptr) {
+        Serial.printf("[RECORDER] Error asignando página %u (%u B, MaxAlloc=%u B)\n",
+                      (unsigned int)pageIndex,
+                      (unsigned int)AUDIO_PAGE_SIZE_BYTES,
+                      (unsigned int)ESP.getMaxAllocHeap());
+        return false;
+    }
 
+    _pages[pageIndex] = blk;
+    if (pageIndex + 1 > _allocatedPages) {
+        _allocatedPages = pageIndex + 1;
+    }
+    return true;
+}
+
+bool AudioRecorder::appendCompactBytes(const uint8_t* data, size_t len) {
+    size_t offset = 0;
+    while (offset < len) {
+        if (_rawAudioBytes >= _maxRawAudioBytes) {
+            return false;
+        }
+        uint8_t pageIdx = (uint8_t)(_rawAudioBytes / AUDIO_PAGE_SIZE_BYTES);
+        size_t pageOffset = _rawAudioBytes % AUDIO_PAGE_SIZE_BYTES;
+        if (pageIdx >= _maxPages) {
+            return false;
+        }
+        if (_pages[pageIdx] == nullptr && !allocatePage(pageIdx)) {
+            return false;
+        }
+
+        size_t spaceInPage = AUDIO_PAGE_SIZE_BYTES - pageOffset;
+        size_t remaining = len - offset;
+        size_t toCopy = (remaining < spaceInPage) ? remaining : spaceInPage;
+        memcpy(_pages[pageIdx] + pageOffset, data + offset, toCopy);
+        _rawAudioBytes += toCopy;
+        offset += toCopy;
+    }
     return true;
 }
 
@@ -103,10 +134,7 @@ void AudioRecorder::applyDcBlocker(int16_t* samples, size_t count) {
         return;
     }
 
-    // Filtro pasa-altos IIR de 1er orden en punto fijo Q8:
-    // y[n] = x[n] - x[n-1] + (251/256) * y[n-1]  (alpha = 0.98047 -> fc ~51 Hz @ 16 kHz)
-    // Elimina offset DC del MEMS INMP441 y vibraciones mecánicas de baja frecuencia (<50 Hz)
-    // antes de aplicar la ganancia digital 7.5x, manteniendo el silencio centrado en 128 (8-bit).
+    // Filtro pasa-altos IIR de 1er orden en punto fijo Q8 (fc ~51 Hz @ 16 kHz)
     for (size_t i = 0; i < count; i++) {
         int32_t x = (int32_t)samples[i];
         if (!_dcInitialized) {
@@ -136,7 +164,7 @@ void AudioRecorder::populateWavHeader(WavHeader& header, uint32_t sampleRate, ui
 
     memcpy(header.fmtTag, "fmt ", 4);
     header.fmtLength = 16;
-    header.audioFormat = 1; // PCM
+    header.audioFormat = 1; // Linear PCM
     header.numChannels = channels;
     header.sampleRate = sampleRate;
     header.byteRate = sampleRate * channels * (bitsPerSample / 8);
@@ -153,8 +181,26 @@ bool AudioRecorder::startRecording() {
         return false;
     }
 
-    if (_wavBuffer == nullptr && !ensureBufferAllocated()) {
-        Serial.println(F("[RECORDER] Error: No se pudo reasignar buffer de audio"));
+    if (_isPagedMode) {
+        // Liberar cualquier resto de grabación anterior y calcular páginas disponibles con holgura TLS
+        releaseBuffer();
+        size_t freeHeap = ESP.getFreeHeap();
+        const size_t tlsMargin = 56000UL;
+        uint8_t possiblePages = (freeHeap > tlsMargin)
+            ? (uint8_t)((freeHeap - tlsMargin) / AUDIO_PAGE_SIZE_BYTES)
+            : 6;
+        if (possiblePages > AUDIO_MAX_PAGES) possiblePages = AUDIO_MAX_PAGES;
+        if (possiblePages < 6) possiblePages = 6;
+
+        _maxPages = possiblePages;
+        _maxRawAudioBytes = (size_t)_maxPages * AUDIO_PAGE_SIZE_BYTES;
+
+        if (!allocatePage(0)) {
+            Serial.println(F("[RECORDER] Error: No se pudo asignar la primera página de audio"));
+            return false;
+        }
+    } else if (_psramWavBuffer == nullptr) {
+        Serial.println(F("[RECORDER] Error: Buffer PSRAM no disponible"));
         return false;
     }
 
@@ -171,12 +217,14 @@ bool AudioRecorder::startRecording() {
     _recordStartTime = millis();
     _isRecording = true;
 
-    // Inicializa la cabecera WAV provisional
-    WavHeader header;
-    populateWavHeader(header, _recSampleRate, _recBitsPerSample, AUDIO_CHANNELS, 0);
-    memcpy(_wavBuffer, &header, sizeof(WavHeader));
+    populateWavHeader(_wavHeader, _recSampleRate, _recBitsPerSample, AUDIO_CHANNELS, 0);
+    if (!_isPagedMode && _psramWavBuffer != nullptr) {
+        memcpy(_psramWavBuffer, &_wavHeader, sizeof(WavHeader));
+    }
 
-    Serial.println(F("[RECORDER] Grabación iniciada..."));
+    Serial.printf("[RECORDER] Grabación iniciada (capacidad: %u.0 s | Heap libre: %u KB)...\n",
+                  (unsigned int)(getMaxDurationMs() / 1000UL),
+                  (unsigned int)(ESP.getFreeHeap() / 1024));
     return true;
 }
 
@@ -185,14 +233,12 @@ bool AudioRecorder::recordStep() {
         return false;
     }
 
-    // Bloque de lectura de 512 muestras desde I2S (16 kHz, 16-bit)
     const size_t chunkSizeSamples = 512;
     const size_t chunkSizeBytes = chunkSizeSamples * sizeof(int16_t);
     const size_t outputBytesNeeded = _useCompactFormat ? (chunkSizeSamples / 2) : chunkSizeBytes;
 
-    // Verificar si queda espacio suficiente en el buffer
-    if ((sizeof(WavHeader) + _rawAudioBytes + outputBytesNeeded) > _maxBufferSize) {
-        Serial.println(F("[RECORDER] Advertencia: Buffer de audio lleno, finalizando grabación."));
+    if ((_rawAudioBytes + outputBytesNeeded) > _maxRawAudioBytes) {
+        Serial.println(F("[RECORDER] Límite de 15 s alcanzado, finalizando grabación."));
         stopRecording();
         return false;
     }
@@ -203,15 +249,11 @@ bool AudioRecorder::recordStep() {
     bool ok = _driver->readSamples(sampleChunk, chunkSizeBytes, &bytesRead, pdMS_TO_TICKS(100));
     if (ok && bytesRead > 0) {
         size_t samplesRead = bytesRead / sizeof(int16_t);
-        // 1. Limpiar offset DC y retumbo sub-grave (<51 Hz) antes de amplificar
         applyDcBlocker(sampleChunk, samplesRead);
-        // 2. Amplificación por software con soft-knee limiter (>80%)
         I2SAudioDriver::applyDigitalGain(sampleChunk, samplesRead, _digitalGain, &_softLimitedCount);
 
-        uint8_t* dst = _wavBuffer + sizeof(WavHeader) + _rawAudioBytes;
-
         if (_useCompactFormat) {
-            // Diezmado 2:1 (16 kHz -> 8 kHz) con promediado anti-aliasing + conversión a PCM 8-bit sin signo
+            uint8_t compactOut[chunkSizeSamples / 2];
             size_t outCount = 0;
             for (size_t i = 0; i + 1 < samplesRead; i += 2) {
                 int32_t avg = ((int32_t)sampleChunk[i] + (int32_t)sampleChunk[i + 1]) / 2;
@@ -225,10 +267,15 @@ bool AudioRecorder::recordStep() {
                 int32_t scaled = (avg >> 8) + 128;
                 if (scaled < 0) scaled = 0;
                 if (scaled > 255) scaled = 255;
-                dst[outCount++] = (uint8_t)scaled;
+                compactOut[outCount++] = (uint8_t)scaled;
             }
-            _rawAudioBytes += outCount;
-        } else {
+
+            if (!appendCompactBytes(compactOut, outCount)) {
+                Serial.println(F("[RECORDER] Buffer paginado lleno, finalizando grabación."));
+                stopRecording();
+                return false;
+            }
+        } else if (_psramWavBuffer != nullptr) {
             for (size_t i = 0; i < samplesRead; i++) {
                 int32_t s = (int32_t)sampleChunk[i];
                 int32_t mag = (s < 0) ? -s : s;
@@ -238,7 +285,7 @@ bool AudioRecorder::recordStep() {
                 _sumSquares += (uint64_t)((int64_t)s * (int64_t)s);
                 _recordedSampleCount++;
             }
-            memcpy(dst, sampleChunk, bytesRead);
+            memcpy(_psramWavBuffer + sizeof(WavHeader) + _rawAudioBytes, sampleChunk, bytesRead);
             _rawAudioBytes += bytesRead;
         }
         return true;
@@ -253,12 +300,12 @@ void AudioRecorder::stopRecording() {
     }
 
     _isRecording = false;
-
-    // Actualiza los tamaños reales en la cabecera WAV definitiva
-    WavHeader* header = (WavHeader*)_wavBuffer;
-    header->riffLength = 36 + _rawAudioBytes;
-    header->dataLength = _rawAudioBytes;
+    populateWavHeader(_wavHeader, _recSampleRate, _recBitsPerSample, AUDIO_CHANNELS, _rawAudioBytes);
     _currentWavSize = sizeof(WavHeader) + _rawAudioBytes;
+
+    if (!_isPagedMode && _psramWavBuffer != nullptr) {
+        memcpy(_psramWavBuffer, &_wavHeader, sizeof(WavHeader));
+    }
 
     uint32_t durationMs = getDurationMs();
     uint8_t peakPct = getPeakPercent();
@@ -277,9 +324,10 @@ void AudioRecorder::stopRecording() {
         levelTag = " [CLARO Y FUERTE - SIN SATURAR]";
     }
 
-    Serial.printf("[RECORDER] Grabación finalizada: %u bytes (%u ms) | Gain=%.1fx | Pico=%u%% | RMS=%u%% | SoftLim=%u%s\n",
+    Serial.printf("[RECORDER] Grabación finalizada: %u bytes (%u ms, %u págs) | Gain=%.1fx | Pico=%u%% | RMS=%u%% | SoftLim=%u%s\n",
                   (unsigned int)_currentWavSize,
                   (unsigned int)durationMs,
+                  (unsigned int)_allocatedPages,
                   _digitalGain,
                   (unsigned int)peakPct,
                   (unsigned int)rmsPct,
@@ -287,12 +335,41 @@ void AudioRecorder::stopRecording() {
                   levelTag);
 }
 
+size_t AudioRecorder::getPageBytes(uint8_t pageIndex, const uint8_t** outPtr) const {
+    if (outPtr != nullptr) {
+        *outPtr = nullptr;
+    }
+    if (!_isPagedMode || pageIndex >= _allocatedPages || _pages[pageIndex] == nullptr) {
+        return 0;
+    }
+    size_t pageStart = (size_t)pageIndex * AUDIO_PAGE_SIZE_BYTES;
+    if (pageStart >= _rawAudioBytes) {
+        return 0;
+    }
+    size_t validBytes = _rawAudioBytes - pageStart;
+    if (validBytes > AUDIO_PAGE_SIZE_BYTES) {
+        validBytes = AUDIO_PAGE_SIZE_BYTES;
+    }
+    if (outPtr != nullptr) {
+        *outPtr = _pages[pageIndex];
+    }
+    return validBytes;
+}
+
 uint32_t AudioRecorder::getDurationMs() const {
     if (_rawAudioBytes == 0) {
         return 0;
     }
     uint32_t bytesPerSec = _recSampleRate * AUDIO_CHANNELS * (_recBitsPerSample / 8);
-    return (uint32_t)(((uint64_t)_rawAudioBytes * 1000) / bytesPerSec);
+    return (uint32_t)(((uint64_t)_rawAudioBytes * 1000ULL) / bytesPerSec);
+}
+
+uint32_t AudioRecorder::getMaxDurationMs() const {
+    uint32_t bytesPerSec = _recSampleRate * AUDIO_CHANNELS * (_recBitsPerSample / 8);
+    if (bytesPerSec == 0) {
+        return AUDIO_MAX_RECORD_SECS * 1000UL;
+    }
+    return (uint32_t)(((uint64_t)_maxRawAudioBytes * 1000ULL) / bytesPerSec);
 }
 
 uint8_t AudioRecorder::getPeakPercent() const {
@@ -313,19 +390,37 @@ uint8_t AudioRecorder::getRmsPercent() const {
 
 void AudioRecorder::releaseBuffer() {
     _isRecording = false;
-    if (_wavBuffer != nullptr) {
-        free(_wavBuffer);
-        _wavBuffer = nullptr;
-        Serial.printf("[RECORDER] Buffer WAV liberado (Heap libre ahora: %u KB)\n",
-                      (unsigned int)(ESP.getFreeHeap() / 1024));
+    bool releasedAny = false;
+
+    for (uint8_t i = 0; i < AUDIO_MAX_PAGES; i++) {
+        if (_pages[i] != nullptr) {
+            free(_pages[i]);
+            _pages[i] = nullptr;
+            releasedAny = true;
+        }
     }
-    _maxBufferSize = 0;
+    _allocatedPages = 0;
+
+    if (!_isPagedMode && _psramWavBuffer != nullptr) {
+        // En PSRAM conservamos el buffer contiguo; solo limpiamos tamaño lógico
+    }
+
     _currentWavSize = 0;
     _rawAudioBytes = 0;
+
+    if (releasedAny) {
+        Serial.printf("[RECORDER] Páginas WAV liberadas (Heap libre ahora: %u KB)\n",
+                      (unsigned int)(ESP.getFreeHeap() / 1024));
+    }
 }
 
 void AudioRecorder::clear() {
     releaseBuffer();
+    if (_psramWavBuffer != nullptr) {
+        free(_psramWavBuffer);
+        _psramWavBuffer = nullptr;
+        _psramBufferCapacity = 0;
+    }
     _peakAmplitude = 0;
     _sumSquares = 0;
     _recordedSampleCount = 0;

@@ -55,7 +55,7 @@ public:
     // Pantallas del ciclo de vida del asistente
     void showBootScreen(const char* stepText);
     void showReadyScreen();
-    void showListeningScreen(uint32_t elapsedMs);
+    void showListeningScreen(uint32_t elapsedMs, uint32_t maxDurationMs = 15000);
     void showProcessingScreen(const char* stepTitle);
     void showResultScreen(bool success, const String& summaryText);
 

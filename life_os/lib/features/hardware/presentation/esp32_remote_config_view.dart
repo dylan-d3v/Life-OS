@@ -120,7 +120,7 @@ class _Esp32RemoteConfigViewState extends ConsumerState<Esp32RemoteConfigView> {
                 const SizedBox(height: 18),
 
                 // ── 2. TARJETA DE AUDIO (MAX98357A + INMP441 + GEMINI TTS) ──
-                _buildAudioSectionCard(draft, notifier),
+                _buildAudioSectionCard(uiState, draft, notifier),
                 const SizedBox(height: 18),
 
                 // ── 3. TARJETA DE PANTALLA OLED GME12864 Y ENERGÍA ──
@@ -438,9 +438,12 @@ class _Esp32RemoteConfigViewState extends ConsumerState<Esp32RemoteConfigView> {
   }
 
   Widget _buildAudioSectionCard(
+    Esp32RemoteConfigUiState uiState,
     Esp32RemoteConfig draft,
     Esp32RemoteConfigNotifier notifier,
   ) {
+    final isPreviewingAnyVoice = uiState.previewingVoice != null;
+
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
@@ -469,23 +472,54 @@ class _Esp32RemoteConfigViewState extends ConsumerState<Esp32RemoteConfigView> {
           ),
           const SizedBox(height: 14),
 
-          // Volumen Altavoz (10% - 45%)
+          // Volumen Altavoz (10% - 45%) + Botón Probar Volumen
           Wrap(
+            spacing: 10,
+            runSpacing: 8,
             alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Text(
                 'Volumen de salida MAX98357A (Protegido máx. 45% para 8Ω 0.5W @ 3.3V):',
                 style: TextStyle(color: Color(0xFFE2E8F0), fontSize: 13),
               ),
-              Text(
-                '${draft.speakerVolumePercent}%',
-                key: const Key('esp32_volume_percent_label'),
-                style: const TextStyle(
-                  color: Color(0xFF38BDF8),
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                  fontFamily: 'monospace',
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${draft.speakerVolumePercent}%',
+                    key: const Key('esp32_volume_percent_label'),
+                    style: const TextStyle(
+                      color: Color(0xFF38BDF8),
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    key: const Key('esp32_preview_volume_button'),
+                    onPressed: uiState.isPreviewingVolume
+                        ? null
+                        : () => notifier.previewSpeakerVolume(),
+                    icon: const Icon(Icons.graphic_eq_rounded, size: 15),
+                    label: Text(
+                      uiState.isPreviewingVolume
+                          ? 'Sonando...'
+                          : 'Probar volumen',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF38BDF8),
+                      side: const BorderSide(color: Color(0xFF334155)),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -571,13 +605,14 @@ class _Esp32RemoteConfigViewState extends ConsumerState<Esp32RemoteConfigView> {
           if (draft.ttsEnabled) ...[
             const SizedBox(height: 12),
             const Text(
-              'Timbre de voz de Kev en el altavoz:',
+              'Timbre de voz de Kev en el altavoz (elige uno y púlsalo para probarlo antes de guardar):',
               style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12.5),
             ),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 for (final voice in Esp32ConfigCatalog.geminiTtsVoices)
                   ChoiceChip(
@@ -597,6 +632,88 @@ class _Esp32RemoteConfigViewState extends ConsumerState<Esp32RemoteConfigView> {
                     ),
                   ),
               ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ElevatedButton.icon(
+                  key: const Key('esp32_preview_voice_button'),
+                  onPressed: isPreviewingAnyVoice
+                      ? null
+                      : () => notifier.previewTtsVoice(draft.ttsVoice),
+                  icon: isPreviewingAnyVoice
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.play_arrow_rounded, size: 17),
+                  label: Text(
+                    isPreviewingAnyVoice
+                        ? 'Preparando "${uiState.previewingVoice}"...'
+                        : 'Probar voz "${draft.ttsVoice}"',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0369A1),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+                if (isPreviewingAnyVoice || uiState.isPreviewingVolume)
+                  OutlinedButton.icon(
+                    key: const Key('esp32_stop_preview_button'),
+                    onPressed: () => notifier.stopAudioPreview(),
+                    icon: const Icon(Icons.stop_rounded, size: 16),
+                    label: const Text('Detener', style: TextStyle(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFFCA5A5),
+                      side: const BorderSide(color: Color(0xFF475569)),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (uiState.previewStatusMessage != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('esp32_preview_status_text'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: uiState.previewStatusIsError
+                      ? const Color(0xFFF59E0B)
+                      : const Color(0xFF334155),
+                ),
+              ),
+              child: Text(
+                uiState.previewStatusMessage!,
+                style: TextStyle(
+                  color: uiState.previewStatusIsError
+                      ? const Color(0xFFFBBF24)
+                      : const Color(0xFF38BDF8),
+                  fontSize: 11.5,
+                ),
+              ),
             ),
           ],
         ],

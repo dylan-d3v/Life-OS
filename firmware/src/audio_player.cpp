@@ -239,6 +239,34 @@ size_t AudioPlayer::playMonoPcm16Chunk(const int16_t* monoSamples, size_t sample
     return totalBytesWritten;
 }
 
+size_t AudioPlayer::playMonoPcm8Chunk(const uint8_t* pcm8Samples, size_t sampleCount) {
+    if (!_isInitialized || pcm8Samples == nullptr || sampleCount == 0) {
+        return 0;
+    }
+
+    float safeVol = (_masterVolume > 0.45f) ? 0.45f : _masterVolume;
+    const size_t batchFrames = 128;
+    int16_t stereoBuf[batchFrames * 2];
+    size_t idx = 0;
+    size_t totalBytesWritten = 0;
+
+    while (idx < sampleCount) {
+        size_t n = (sampleCount - idx < batchFrames) ? (sampleCount - idx) : batchFrames;
+        for (size_t i = 0; i < n; i++) {
+            int16_t s16 = (int16_t)(((int32_t)pcm8Samples[idx + i] - 128) << 8);
+            int16_t s = (int16_t)((float)s16 * safeVol);
+            stereoBuf[i * 2] = s;
+            stereoBuf[i * 2 + 1] = s;
+        }
+        size_t written = 0;
+        i2s_write(_i2sPort, (const char*)stereoBuf, n * sizeof(int16_t) * 2, &written, portMAX_DELAY);
+        totalBytesWritten += written;
+        idx += n;
+    }
+
+    return totalBytesWritten;
+}
+
 void AudioPlayer::finishStream() {
     if (_isInitialized) {
         delay(45);

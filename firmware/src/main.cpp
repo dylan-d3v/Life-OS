@@ -291,7 +291,21 @@ void processVoiceCommand() {
     if (!wifiManager.isConnected()) {
         Serial.println(F("[PIPELINE] Sin conexión Wi-Fi: Reproduciendo muestra localmente..."));
         oledDisplay.showResultScreen(true, "Modo local sin Wi-Fi");
-        audioPlayer.playWav(audioRecorder.getWavBuffer(), audioRecorder.getWavSize());
+        if (audioRecorder.isPagedMode()) {
+            audioPlayer.setSampleRate(audioRecorder.getSampleRate());
+            const uint8_t pages = audioRecorder.getAllocatedPageCount();
+            for (uint8_t p = 0; p < pages; p++) {
+                const uint8_t* ptr = nullptr;
+                size_t len = audioRecorder.getPageBytes(p, &ptr);
+                if (ptr != nullptr && len > 0) {
+                    audioPlayer.playMonoPcm8Chunk(ptr, len);
+                }
+            }
+            audioPlayer.finishStream();
+        } else {
+            audioPlayer.playWav(audioRecorder.getWavBuffer(), audioRecorder.getWavSize());
+        }
+        audioRecorder.releaseBuffer();
         audioPlayer.playTone(SystemTone::SUCCESS);
         delay(1500);
         oledDisplay.showReadyScreen();
@@ -300,21 +314,21 @@ void processVoiceCommand() {
         return;
     }
 
-    // PASO 1: Transcripción de Audio a Texto (STT)
+    // PASO 1: Transcripción de Audio a Texto (STT en streaming paginado)
     Serial.println(F("[PIPELINE 1/3] Enviando audio a STT..."));
     String transcription = "";
     bool sttOk = false;
 
     if (nvsManager.getGroqKey().length() > 0) {
-        sttOk = sttService.transcribeGroq(audioRecorder.getWavBuffer(), audioRecorder.getWavSize(), transcription);
-    } else {
+        sttOk = sttService.transcribeGroq(audioRecorder, transcription);
+    } else if (!audioRecorder.isPagedMode()) {
         sttOk = sttService.transcribeGateway(nvsManager.getGatewayUrl() + "/stt", 
                                             audioRecorder.getWavBuffer(), 
                                             audioRecorder.getWavSize(), 
                                             transcription);
     }
 
-    // Liberar de inmediato los ~96 KB del buffer WAV para maximizar Heap libre antes de LLM/Supabase/TTS
+    // Liberar de inmediato las páginas WAV para recuperar ~219 KB de Heap libre antes de LLM/Supabase/TTS
     audioRecorder.releaseBuffer();
 
     if (!sttOk || transcription.isEmpty()) {
@@ -429,16 +443,20 @@ void loop() {
         audioPlayer.playTone(SystemTone::START_LISTENING);
         audioRecorder.startRecording();
         lastRecUiMs = 0;
-        oledDisplay.showListeningScreen(0);
+        oledDisplay.showListeningScreen(0, audioRecorder.getMaxDurationMs());
         Serial.println(F("[PTT] Grabando voz..."));
     }
 
     // Muestreo continuo mientras el botón esté presionado
     if (pttButton.isPressed() && audioRecorder.isRecording()) {
-        audioRecorder.recordStep();
-        if (millis() - lastRecUiMs >= 120) {
+        bool stillRecording = audioRecorder.recordStep();
+        if (!stillRecording) {
+            // Alcanzó el tope de 15 s: llenar barra al 100% y emitir tono breve de aviso
+            oledDisplay.showListeningScreen(audioRecorder.getMaxDurationMs(), audioRecorder.getMaxDurationMs());
+            audioPlayer.playTone(SystemTone::STOP_LISTENING);
+        } else if (millis() - lastRecUiMs >= 80) {
             lastRecUiMs = millis();
-            oledDisplay.showListeningScreen(audioRecorder.getDurationMs());
+            oledDisplay.showListeningScreen(audioRecorder.getDurationMs(), audioRecorder.getMaxDurationMs());
         }
     }
 

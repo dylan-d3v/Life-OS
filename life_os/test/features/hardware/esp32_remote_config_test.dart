@@ -1,10 +1,38 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:life_os/features/hardware/data/esp32_audio_preview_service.dart';
 import 'package:life_os/features/hardware/data/esp32_remote_config_service.dart';
 import 'package:life_os/features/hardware/domain/esp32_remote_config.dart';
+import 'package:life_os/features/hardware/presentation/esp32_remote_config_provider.dart';
 import 'package:life_os/features/hardware/presentation/esp32_remote_config_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class FakeAudioPreviewBackend implements AudioPreviewBackend {
+  int playCount = 0;
+  Uint8List? lastWavBytes;
+  double? lastVolume;
+  int stopCount = 0;
+
+  @override
+  Future<void> playWavBytes(Uint8List wavBytes, {required double volume}) async {
+    playCount++;
+    lastWavBytes = wavBytes;
+    lastVolume = volume;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCount++;
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
 
 void main() {
   group('Esp32RemoteConfig Domain & Safety Clamps', () {
@@ -182,6 +210,150 @@ void main() {
 
       expect(find.byKey(const Key('esp32_oled_live_preview')), findsOneWidget);
       expect(find.byKey(const Key('esp32_speaker_volume_slider')), findsOneWidget);
+      expect(find.byKey(const Key('esp32_preview_volume_button')), findsOneWidget);
+      expect(find.byKey(const Key('esp32_preview_voice_button')), findsOneWidget);
+    });
+  });
+
+  group('Esp32AudioPreviewService & UI Preview Tests', () {
+    test('Genera cabecera WAV válida para el arpegio ESP32 y escala el volumen según el slider', () async {
+      final fakeBackend = FakeAudioPreviewBackend();
+      final service = Esp32AudioPreviewService(
+        backend: fakeBackend,
+        apiKeyProvider: () => null,
+      );
+
+      await service.previewSpeakerVolume(0.10);
+      expect(fakeBackend.playCount, equals(1));
+      expect(fakeBackend.lastVolume, closeTo(0.22, 0.01));
+      expect(ascii.decode(fakeBackend.lastWavBytes!.sublist(0, 4)), equals('RIFF'));
+      expect(ascii.decode(fakeBackend.lastWavBytes!.sublist(8, 12)), equals('WAVE'));
+
+      await service.previewSpeakerVolume(0.45);
+      expect(fakeBackend.playCount, equals(2));
+      expect(fakeBackend.lastVolume, closeTo(1.0, 0.01));
+    });
+
+    test('Sintetiza cada voz vía Gemini TTS una sola vez y reutiliza caché RAM en pruebas repetidas', () async {
+      final fakeBackend = FakeAudioPreviewBackend();
+      int httpCalls = 0;
+
+      final mockClient = MockClient((request) async {
+        httpCalls++;
+        final samplePcm = Uint8List(480); // 10 ms PCM dummy
+        final respBody = jsonEncode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {
+                    'inlineData': {
+                      'mimeType': 'audio/L16;codec=pcm;rate=24000',
+                      'data': base64Encode(samplePcm),
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        });
+        return http.Response(respBody, 200);
+      });
+
+      final service = Esp32AudioPreviewService(
+        backend: fakeBackend,
+        httpClient: mockClient,
+        apiKeyProvider: () => 'fake-gemini-key-1234567890',
+      );
+
+      final first = await service.previewTtsVoice(
+        voiceName: 'Aoede',
+        esp32SpeakerVolume: 0.35,
+      );
+      expect(first.success, isTrue);
+      expect(first.fromCache, isFalse);
+      expect(httpCalls, equals(1));
+      expect(fakeBackend.playCount, equals(1));
+
+      // Segunda reproducción de la misma voz debe salir de caché (0 llamadas HTTP extra)
+      final second = await service.previewTtsVoice(
+        voiceName: 'Aoede',
+        esp32SpeakerVolume: 0.25,
+      );
+      expect(second.success, isTrue);
+      expect(second.fromCache, isTrue);
+      expect(httpCalls, equals(1));
+      expect(fakeBackend.playCount, equals(2));
+    });
+
+    testWidgets('Botones Probar volumen y Probar voz funcionan antes de guardar', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      tester.view.physicalSize = const Size(1100, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final fakeBackend = FakeAudioPreviewBackend();
+      final mockClient = MockClient((request) async {
+        final samplePcm = Uint8List(320);
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'audio/L16;codec=pcm;rate=24000',
+                        'data': base64Encode(samplePcm),
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          200,
+        );
+      });
+
+      final previewService = Esp32AudioPreviewService(
+        backend: fakeBackend,
+        httpClient: mockClient,
+        apiKeyProvider: () => 'fake-gemini-key-1234567890',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            esp32AudioPreviewServiceProvider.overrideWithValue(previewService),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: Esp32RemoteConfigView()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Probar volumen
+      final volBtn = find.byKey(const Key('esp32_preview_volume_button'));
+      await tester.ensureVisible(volBtn);
+      await tester.tap(volBtn);
+      await tester.pumpAndSettle();
+      expect(fakeBackend.playCount, equals(1));
+      expect(find.byKey(const Key('esp32_preview_status_text')), findsOneWidget);
+
+      // 2. Seleccionar timbre "Puck" y probar voz antes de guardar
+      final puckChip = find.byKey(const Key('esp32_tts_voice_chip_Puck'));
+      await tester.ensureVisible(puckChip);
+      await tester.tap(puckChip);
+      await tester.pumpAndSettle();
+
+      final voiceBtn = find.byKey(const Key('esp32_preview_voice_button'));
+      await tester.ensureVisible(voiceBtn);
+      await tester.tap(voiceBtn);
+      await tester.pumpAndSettle();
+      expect(fakeBackend.playCount, equals(2));
+      expect(find.textContaining('Puck'), findsWidgets);
     });
   });
 }
